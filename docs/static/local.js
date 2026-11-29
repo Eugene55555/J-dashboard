@@ -268,7 +268,7 @@ window.LocalAPI = (() => {
       priced += u;
       total += u * rate;
     }
-    return { royalty: priced > 0 ? total : null, royalty_units: units,
+    return { royalty: priced > 0 ? total : null, total, royalty_units: units,
       royalty_units_priced: priced, royalty_units_unknown: unknown };
   }
 
@@ -353,29 +353,35 @@ window.LocalAPI = (() => {
       const ad = royaltyFromProductRows(list);
       const spend = list.reduce((n, r) => n + (typeof r[8] === 'number' && Number.isFinite(r[8]) ? r[8] : 0), 0);
       const units = list.reduce((n, r) => n + (typeof r[11] === 'number' && Number.isFinite(r[11]) ? r[11] : 0), 0);
-      return { date, spend, units, royalty: ad ? ad.royalty : null };
+      const known = adsByDate.has(date) && ad && !ad.royalty_units_unknown;
+      return { date, spend, units, royalty: known ? ad.total : null };
     }).sort((x, y) => (x.date < y.date ? 1 : -1));
     const daily = selected.map((row) => {
       const a = adsByDate.get(row.date);
       const units = Number.isSafeInteger(row.total_units) ? row.total_units : null;
       const adRoyalty = royaltyFromProductRows(productByDate.get(row.date) || []);
+      const adsRoyaltyDay = adsByDate.has(row.date) && adRoyalty && !adRoyalty.royalty_units_unknown
+        ? adRoyalty.total : null;
       return {
         date: row.date, units,
         revenue: typeof row.total_revenue === 'number' ? row.total_revenue : null,
         royalty: typeof row.total_royalty === 'number' ? row.total_royalty : null,
         ads_spend: a && a.spendOK ? a.spend : null,
         ads_units: a && a.unitsOK ? a.units : null,
-        ads_royalty: adRoyalty ? adRoyalty.royalty : null,
-        organic_royalty: typeof row.total_royalty === 'number' && adRoyalty && adRoyalty.royalty != null
-          ? row.total_royalty - adRoyalty.royalty : null,
+        ads_royalty: adsRoyaltyDay,
+        organic_royalty: typeof row.total_royalty === 'number' && adsRoyaltyDay != null
+          ? row.total_royalty - adsRoyaltyDay : null,
         organic: units != null && a && a.unitsOK ? units - a.units : null,
       };
     }).sort((x, y) => (x.date < y.date ? 1 : -1));
     // Роялти органики = все роялти KDP минус роялти атрибутированных рекламе
     // экземпляров. Считается только когда оба источника покрывают период целиком.
     const adRoyaltyByDay = selected.map((row) => {
+      // День считается известным только если за него есть строки отчёта Ads.
+      if (!adsByDate.has(row.date)) return null;
       const ad = royaltyFromProductRows(productByDate.get(row.date) || []);
-      return ad ? ad.royalty : null;
+      if (!ad) return null;
+      return ad.royalty_units_unknown ? null : ad.total;
     });
     const adsRoyalty = adRoyaltyByDay.every((v) => typeof v === 'number')
       ? { sum: adRoyaltyByDay.reduce((a, b) => a + b, 0), covered: adRoyaltyByDay.length } : { sum: null, covered: 0 };
