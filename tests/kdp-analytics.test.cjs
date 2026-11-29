@@ -228,6 +228,17 @@ test('оценка роялти не подставляет ноль при от
   assert.equal(r.estimated_royalty.covered,0);
 });
 
+test('каталог без единого дня продаж показывает справочник и прочерки без ошибок', async () => {
+  const empty={...kdp,days:[],catalog:[{asin:'B000000001',title:'Книга',author:'Автор',format:'Paperback',current_price:9.99,price_observed_at:null,royalty_per_unit:null}]};
+  const r=await client(empty,[])('start=2026-01-01&end=2026-01-03');
+  assert.equal(r.total_units.sum,null);
+  assert.equal(r.tacos,null);
+  const html=renderPanel(r);
+  assert.match(html,/Книга/);
+  assert.match(html,/9,99/);
+  assert.match(html,/—/);
+});
+
 test('отсутствующий KDP не подменяется нулями', async () => {
   const result = await client(undefined)('start=2026-01-01&end=2026-01-01');
   assert.equal(result.available, false);
