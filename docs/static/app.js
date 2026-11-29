@@ -651,15 +651,31 @@ views.overview = async () => {
       deltaHtml: delta(cur.impressions, prev.impressions), sub: `CPM $${fmtNum(cur.impressions ? cur.spend / cur.impressions * 1000 : null)}` }),
   ].join('');
 
-  // Роялти по рекламе — оценка из атрибутированных рекламе экземпляров.
+  // Роялти: для всего аккаунта — все роялти KDP (реклама + органика),
+  // при фильтре кампаний KDP не фильтруется, поэтому остаётся только реклама.
   const royalty = data.royalty_ads;
-  const royaltyCards = royalty && royalty.sum != null ? `
+  const totals = kdp && kdp.available && !kdp.filtered ? kdp : null;
+  let royaltyCards = '';
+  if (totals && totals.total_royalty && totals.total_royalty.sum != null) {
+    const all = totals.total_royalty.sum;
+    const adsR = totals.ads_royalty && totals.ads_royalty.sum != null ? totals.ads_royalty.sum : null;
+    const organic = totals.organic_royalty;
+    royaltyCards = `
+    <div class="kpi"><div class="label">Роялти всего · KDP</div><div class="value">$${fmtMoney(all)}</div>
+      <div class="delta"></div><div class="sub">реклама ${adsR == null ? '—' : '$' + fmtMoney(adsR)}${organic == null ? '' : ' · органика $' + fmtMoney(organic)}</div></div>
+    <div class="kpi"><div class="label">ACOS роялти · всего</div><div class="value">${fmtPct(totals.acos_royalty, 1)}</div>
+      <div class="delta"></div><div class="sub">Расход / все роялти KDP</div></div>
+    <div class="kpi"><div class="label">ROAS роялти · всего</div><div class="value">${fmtRoas(totals.roas_royalty)}</div>
+      <div class="delta"></div><div class="sub">Все роялти / расход</div></div>`;
+  } else if (royalty && royalty.sum != null) {
+    royaltyCards = `
     <div class="kpi"><div class="label">Роялти рекламы · оценка</div><div class="value">$${fmtMoney(royalty.sum)}</div>
       <div class="delta"></div><div class="sub">${fmtInt(royalty.units)} шт. по рекламе${royalty.unknown ? ' · без ставки ' + fmtInt(royalty.unknown) + ' шт.' : ''}</div></div>
-    <div class="kpi"><div class="label">ACOS роялти</div><div class="value">${fmtPct(cur.spend && royalty.sum ? cur.spend / royalty.sum * 100 : null, 1)}</div>
-      <div class="delta"></div><div class="sub">Расход / роялти рекламы</div></div>
-    <div class="kpi"><div class="label">ROAS роялти</div><div class="value">${fmtRoas(cur.spend && royalty.sum ? royalty.sum / cur.spend : null)}</div>
-      <div class="delta"></div><div class="sub">Роялти рекламы / расход</div></div>` : '';
+    <div class="kpi"><div class="label">ACOS роялти · реклама</div><div class="value">${fmtPct(cur.spend && royalty.sum ? cur.spend / royalty.sum * 100 : null, 1)}</div>
+      <div class="delta"></div><div class="sub">KDP не фильтруется по кампаниям</div></div>
+    <div class="kpi"><div class="label">ROAS роялти · реклама</div><div class="value">${fmtRoas(cur.spend && royalty.sum ? royalty.sum / cur.spend : null)}</div>
+      <div class="delta"></div><div class="sub">Роялти рекламы / расход</div></div>`;
+  }
 
   const spending = data.campaigns.filter((c) => c.spend > 0);
   const tops = spending.slice(0, 8);
@@ -1007,6 +1023,9 @@ views.kdp = async () => {
       ${metric('Всего продано, шт.', d.total_units)}
       ${metric(estimate ? 'Выручка · расчёт по ценам' : 'Выручка', d.total_revenue, d.currency)}
       ${metric(estimate ? 'Роялти · расчёт по ставкам' : 'Роялти фактические', d.total_royalty, d.currency)}
+      <div class="kdp-metric"><div class="label">из них органика · оценка</div><div class="kdp-value">${d.organic_royalty == null ? '—' : '$' + fmtMoney(d.organic_royalty)}</div><div class="sub">все роялти − роялти рекламы</div></div>
+      <div class="kdp-metric"><div class="label">ACOS роялти · всего</div><div class="kdp-value">${fmtPct(d.acos_royalty, 1)}</div><div class="sub">Реклама / все роялти</div></div>
+      <div class="kdp-metric"><div class="label">ROAS роялти · всего</div><div class="kdp-value">${fmtRoas(d.roas_royalty)}</div><div class="sub">Все роялти / реклама</div></div>
       ${metric('Прочие продажи, шт.', d.other_units)}
       <div class="kdp-metric"><div class="label">Общий ACOS · оценка TACOS</div><div class="kdp-value">${fmtPct(d.tacos, 1)}</div><div class="sub">Реклама / ${estimate ? 'расчётная' : 'фактическая'} выручка KDP</div></div>
       <div class="kdp-metric"><div class="label">Разница единиц ≈ органика</div><div class="kdp-value">${fmtInt(d.organic_estimate)}</div><div class="sub">KDP − атрибутированные единицы Ads</div></div>
@@ -1014,14 +1033,14 @@ views.kdp = async () => {
     <p class="kdp-note">${estimate ? 'Выручка и роялти считаются формулами из количеств и текущих цен/ставок справочника — это расчёт, а не фактические суммы KDP; при смене цены прошлые дни пересчитываются.' : 'Выручка и роялти внесены как фактические суммы за день.'} Обновление таблицы: ${esc(d.updated_at || '—')}.</p>
   </div></section>`;
   const daily = d.daily && d.daily.length ? `<section class="card"><div class="card-head"><div><div class="card-title">По дням</div><div class="card-sub">Новые сверху · ${fmtInt(d.days_with_data)} дн. с данными</div></div></div>
-    <div class="table-wrap"><table><thead><tr><th class="left">Дата</th><th>Продано, шт.</th><th>Выручка</th><th>Роялти</th><th>Реклама, $</th><th>Роялти рекламы</th><th>ACOS дня</th><th>ACOS роялти</th><th>Органика ≈</th></tr></thead><tbody>
-    ${d.daily.map((r) => `<tr><td class="left mono" data-label="Дата">${esc(r.date)}</td><td data-label="Продано, шт.">${fmtInt(r.units)}</td><td data-label="Выручка">${money(r.revenue)}</td><td data-label="Роялти">${money(r.royalty)}</td><td data-label="Реклама, $">${money(r.ads_spend)}</td><td data-label="Роялти рекламы">${money(r.ads_royalty)}</td><td data-label="ACOS дня">${r.ads_spend != null && r.revenue ? fmtPct(r.ads_spend / r.revenue * 100, 1) : '—'}</td><td data-label="ACOS роялти">${r.ads_spend != null && r.ads_royalty ? fmtPct(r.ads_spend / r.ads_royalty * 100, 1) : '—'}</td><td data-label="Органика ≈">${r.organic == null ? '—' : fmtInt(r.organic)}</td></tr>`).join('')}
+    <div class="table-wrap"><table><thead><tr><th class="left">Дата</th><th>Продано, шт.</th><th>Выручка</th><th>Роялти</th><th>Реклама, $</th><th>Роялти рекламы</th><th>Роялти органики</th><th>ACOS дня</th><th>ACOS роялти</th><th>Органика ≈</th></tr></thead><tbody>
+    ${d.daily.map((r) => `<tr><td class="left mono" data-label="Дата">${esc(r.date)}</td><td data-label="Продано, шт.">${fmtInt(r.units)}</td><td data-label="Выручка">${money(r.revenue)}</td><td data-label="Роялти">${money(r.royalty)}</td><td data-label="Реклама, $">${money(r.ads_spend)}</td><td data-label="Роялти рекламы">${money(r.ads_royalty)}</td><td data-label="Роялти органики">${money(r.organic_royalty)}</td><td data-label="ACOS дня">${r.ads_spend != null && r.revenue ? fmtPct(r.ads_spend / r.revenue * 100, 1) : '—'}</td><td data-label="ACOS роялти">${r.ads_spend != null && r.ads_royalty ? fmtPct(r.ads_spend / r.ads_royalty * 100, 1) : '—'}</td><td data-label="Органика ≈">${r.organic == null ? '—' : fmtInt(r.organic)}</td></tr>`).join('')}
     </tbody></table></div></section>` : `<section class="card"><div class="card-body">За выбранный период продаж KDP не внесено. Количества книг вносятся в лист «Ввод KDP»; выручка и роялти считаются формулами из справочника.</div></section>`;
   const books = d.books || [];
   const rates = books.filter((b) => b.royalty_per_unit != null).length;
   const booksCard = `<section class="card"><div class="card-head"><div><div class="card-title">Книги: цена и роялти за экземпляр</div><div class="card-sub">${fmtInt(rates)} из ${fmtInt(books.length)} со ставкой роялти · продано и роялти — за выбранный период</div></div></div>
-    <div class="table-wrap"><table><thead><tr><th class="left">Книга</th><th class="left">Переплёт</th><th>Стр.</th><th>Цена</th><th>Роялти за 1 шт.</th><th>Продано, шт.</th><th>Роялти за период · расчёт</th><th>По рекламе, шт.</th><th>Роялти рекламы</th></tr></thead><tbody>
-    ${books.slice().sort((a, b) => (b.units.sum || 0) - (a.units.sum || 0) || String(a.title).localeCompare(String(b.title), 'ru')).map((b) => `<tr><td class="left" data-label="Книга"><div class="nm">${esc(b.title || 'Без названия')}</div><div class="mono">${esc(b.asin || '')}</div></td><td class="left" data-label="Переплёт">${esc(b.format || '—')}</td><td data-label="Страниц">${fmtInt(b.pages)}</td><td data-label="Цена">${money(b.current_price)}</td><td data-label="Роялти за 1 шт."><b>${money(b.royalty_per_unit)}</b></td><td data-label="Продано, шт.">${fmtInt(b.units.sum)}</td><td data-label="Роялти за период · расчёт">${money(b.royalty_estimate)}</td><td data-label="По рекламе, шт.">${fmtInt(b.ads_units)}</td><td data-label="Роялти рекламы">${money(b.ads_royalty)}</td></tr>`).join('')}
+    <div class="table-wrap"><table><thead><tr><th class="left">Книга</th><th class="left">Переплёт</th><th>Стр.</th><th>Цена</th><th>Роялти за 1 шт.</th><th>Продано, шт.</th><th>Роялти за период · расчёт</th><th>По рекламе, шт.</th><th>Роялти рекламы</th><th>Органика, шт.</th><th>Роялти органики</th></tr></thead><tbody>
+    ${books.slice().sort((a, b) => (b.units.sum || 0) - (a.units.sum || 0) || String(a.title).localeCompare(String(b.title), 'ru')).map((b) => `<tr><td class="left" data-label="Книга"><div class="nm">${esc(b.title || 'Без названия')}</div><div class="mono">${esc(b.asin || '')}</div></td><td class="left" data-label="Переплёт">${esc(b.format || '—')}</td><td data-label="Страниц">${fmtInt(b.pages)}</td><td data-label="Цена">${money(b.current_price)}</td><td data-label="Роялти за 1 шт."><b>${money(b.royalty_per_unit)}</b></td><td data-label="Продано, шт.">${fmtInt(b.units.sum)}</td><td data-label="Роялти за период · расчёт">${money(b.royalty_estimate)}</td><td data-label="По рекламе, шт.">${fmtInt(b.ads_units)}</td><td data-label="Роялти рекламы">${money(b.ads_royalty)}</td><td data-label="Органика, шт.">${fmtInt(b.organic_units)}</td><td data-label="Роялти органики">${money(b.organic_royalty)}</td></tr>`).join('')}
     </tbody></table></div></section>`;
   const adsDaily = d.ads_daily && d.ads_daily.length ? `<section class="card"><div class="card-head"><div><div class="card-title">Реклама по дням: роялти</div><div class="card-sub">Только атрибутированные рекламе экземпляры · ${fmtInt(d.ads_daily.length)} дн.</div></div></div>
     <div class="table-wrap"><table><thead><tr><th class="left">Дата</th><th>Расход</th><th>Шт. по рекламе</th><th>Роялти рекламы</th><th>ROAS роялти</th><th>ACOS роялти</th></tr></thead><tbody>
