@@ -268,7 +268,7 @@ window.LocalAPI = (() => {
       priced += u;
       total += u * rate;
     }
-    return { royalty: priced > 0 ? total : null, royalty_units: units,
+    return { royalty: priced > 0 ? total : null, total, royalty_units: units,
       royalty_units_priced: priced, royalty_units_unknown: unknown };
   }
 
@@ -332,8 +332,13 @@ window.LocalAPI = (() => {
       const units = { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days };
       const rate = typeof book.royalty_per_unit === 'number' && Number.isFinite(book.royalty_per_unit) ? book.royalty_per_unit : null;
       const ad = royaltyFromProductRows(productByAsin.get(book.asin) || []);
-      return { ...book, units, royalty_estimate: units.sum != null && rate != null ? units.sum * rate : null,
-        ads_units: ad ? ad.royalty_units : null, ads_royalty: ad ? ad.royalty : null };
+      const est = units.sum != null && rate != null ? units.sum * rate : null;
+      const adsUnits = ad ? ad.royalty_units : null;
+      const adsRoyalty = ad ? ad.royalty : null;
+      return { ...book, units, royalty_estimate: est,
+        ads_units: adsUnits, ads_royalty: adsRoyalty,
+        organic_units: units.covered === days && units.sum != null && adsUnits != null ? units.sum - adsUnits : null,
+        organic_royalty: est != null && adsRoyalty != null ? est - adsRoyalty : null };
     });
     // Per-day picture for the dedicated KDP view; ads figures stay next to KDP ones
     // so a day never mixes sources silently.
@@ -348,26 +353,50 @@ window.LocalAPI = (() => {
       const ad = royaltyFromProductRows(list);
       const spend = list.reduce((n, r) => n + (typeof r[8] === 'number' && Number.isFinite(r[8]) ? r[8] : 0), 0);
       const units = list.reduce((n, r) => n + (typeof r[11] === 'number' && Number.isFinite(r[11]) ? r[11] : 0), 0);
-      return { date, spend, units, royalty: ad ? ad.royalty : null };
+      const known = adsByDate.has(date) && ad && !ad.royalty_units_unknown;
+      return { date, spend, units, royalty: known ? ad.total : null };
     }).sort((x, y) => (x.date < y.date ? 1 : -1));
     const daily = selected.map((row) => {
       const a = adsByDate.get(row.date);
       const units = Number.isSafeInteger(row.total_units) ? row.total_units : null;
       const adRoyalty = royaltyFromProductRows(productByDate.get(row.date) || []);
+      const adsRoyaltyDay = adsByDate.has(row.date) && adRoyalty && !adRoyalty.royalty_units_unknown
+        ? adRoyalty.total : null;
       return {
         date: row.date, units,
         revenue: typeof row.total_revenue === 'number' ? row.total_revenue : null,
         royalty: typeof row.total_royalty === 'number' ? row.total_royalty : null,
         ads_spend: a && a.spendOK ? a.spend : null,
         ads_units: a && a.unitsOK ? a.units : null,
-        ads_royalty: adRoyalty ? adRoyalty.royalty : null,
+        ads_royalty: adsRoyaltyDay,
+        organic_royalty: typeof row.total_royalty === 'number' && adsRoyaltyDay != null
+          ? row.total_royalty - adsRoyaltyDay : null,
         organic: units != null && a && a.unitsOK ? units - a.units : null,
       };
     }).sort((x, y) => (x.date < y.date ? 1 : -1));
+    // Роялти органики = все роялти KDP минус роялти атрибутированных рекламе
+    // экземпляров. Считается только когда оба источника покрывают период целиком.
+    const adRoyaltyByDay = selected.map((row) => {
+      // День считается известным только если за него есть строки отчёта Ads.
+      if (!adsByDate.has(row.date)) return null;
+      const ad = royaltyFromProductRows(productByDate.get(row.date) || []);
+      if (!ad) return null;
+      return ad.royalty_units_unknown ? null : ad.total;
+    });
+    const adsRoyalty = adRoyaltyByDay.every((v) => typeof v === 'number')
+      ? { sum: adRoyaltyByDay.reduce((a, b) => a + b, 0), covered: adRoyaltyByDay.length } : { sum: null, covered: 0 };
+    const organicRoyalty = total_royalty.sum != null && adsRoyalty.sum != null
+      ? total_royalty.sum - adsRoyalty.sum : null;
     return {
       available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency,
       money_basis: DATA.kdp.money_basis === 'estimate_current_prices' ? 'estimate_current_prices' : 'actual', books, daily, ads_daily: adsDaily,
       days_with_data: selected.length,
+      ads_royalty: adsRoyalty,
+      organic_royalty: organicRoyalty,
+      acos_royalty: currencyOK && coverageOK && total_royalty.covered === days && total_royalty.sum > 0
+        ? ads.spend / total_royalty.sum * 100 : null,
+      roas_royalty: currencyOK && coverageOK && total_royalty.covered === days && ads.spend > 0
+        ? total_royalty.sum / ads.spend : null,
       total_units, total_revenue, total_royalty, estimated_royalty, other_units, ads,
       tacos: currencyOK && coverageOK && completeMetric(4) && total_revenue.covered === days && total_revenue.sum > 0
         ? ads.spend / total_revenue.sum * 100 : null,
