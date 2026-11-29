@@ -7,11 +7,11 @@ function coverageFor(rows) {
   const dates = [...new Set(rows.map(r=>r[0]))];
   return dates.map(date=>{ const day=rows.filter(r=>r[0]===date); return {dataset:'campaign_day',date,status:'OK',rows:day.length,spend:Math.round(day.reduce((n,r)=>n+(Number(r[4])||0),0)*100)/100}; });
 }
-function client(kdp, campaignDay = [], coverage = coverageFor(campaignDay), currency = 'USD') {
-  const data = {meta:{date_min:'2026-01-01',date_max:'2026-01-03',account:{currency},fact_currencies:[currency]}, campaigns:[{campaign_id:'a',state:'ENABLED'}], facts:{campaign_day:campaignDay,target_day:[]}, coverage, kdp};
+function client(kdp, campaignDay = [], coverage = coverageFor(campaignDay), currency = 'USD', productDay = []) {
+  const data = {meta:{date_min:'2026-01-01',date_max:'2026-01-03',account:{currency},fact_currencies:[currency]}, campaigns:[{campaign_id:'a',state:'ENABLED'}], facts:{campaign_day:campaignDay,product_day:productDay,target_day:[]}, coverage, kdp};
   const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'}}, fetch:async()=>({json:async()=>data}), URL, URLSearchParams, Intl, console});
   vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
-  return path => ctx.window.LocalAPI.handle('/api/kdp?'+path);
+  return path => ctx.window.LocalAPI.handle(path.startsWith('/api/') ? path : '/api/kdp?'+path);
 }
 
 const ads = [
@@ -250,6 +250,43 @@ test('каталог без единого дня продаж показыва�
   assert.match(html,/—/);
 });
 
+const ratesKdp = {...kdp, catalog:[{asin:'B000000001',royalty_per_unit:2.5},{asin:'B000000002',royalty_per_unit:5}]};
+const productDay = [
+  ['2026-01-01','a','g','ad1','B000000001','AMAZON.COM',10,1,4,1,10,2],
+  ['2026-01-01','a','g','ad2','B000000002','AMAZON.COM',5,1,2,1,20,1],
+  ['2026-01-02','a','g','ad1','B000000001','AMAZON.COM',1,0,0,0,0,0],
+];
+
+test('роялти рекламы по кампании: единицы × ставка, неизвестные ставки отдельно', async () => {
+  const rows = await client(ratesKdp, ads, coverageFor(ads), 'USD', productDay)('/api/campaigns?start=2026-01-01&end=2026-01-02');
+  const a = rows.find((r) => r.campaign_id === 'a');
+  assert.equal(a.royalty, 10);
+  assert.equal(a.royalty_units, 3);
+  assert.equal(a.royalty_units_unknown, 0);
+});
+
+test('ASIN получает роялти рекламы, а неизвестная ставка не даёт ноль', async () => {
+  const rows = await client(ratesKdp, ads, coverageFor(ads), 'USD', productDay)('/api/products?start=2026-01-01&end=2026-01-02');
+  const book = rows.find((r) => r.asin === 'B000000001');
+  assert.equal(book.royalty, 5);
+  const noRate = await client(ratesKdp, ads, coverageFor(ads), 'USD', [
+    ['2026-01-01','a','g','ad1','B999999999','AMAZON.COM',10,1,4,1,10,3],
+  ])('/api/products?start=2026-01-01&end=2026-01-01');
+  assert.equal(noRate[0].royalty, null);
+  assert.equal(noRate[0].royalty_units_unknown, 3);
+});
+
+test('обзор отдаёт роялти рекламы и не подменяет его продажами', async () => {
+  const d = await client(ratesKdp, ads, coverageFor(ads), 'USD', productDay)('/api/overview?start=2026-01-01&end=2026-01-02');
+  assert.equal(d.royalty_ads.sum, 10);
+  assert.equal(d.royalty_ads.units, 3);
+});
+
+test('без ставок в справочнике колонки роялти не появляются', async () => {
+  const rows = await client(kdp, ads, coverageFor(ads), 'USD', productDay)('/api/campaigns?start=2026-01-01&end=2026-01-02');
+  assert.equal(Object.prototype.hasOwnProperty.call(rows[0], 'royalty'), false);
+});
+
 test('дневная таблица KDP отдаёт рекламу и органику по датам, новые сверху', async () => {
   const r = await client(kdp, ads)('start=2026-01-01&end=2026-01-02');
   assert.equal(r.daily.length, 2);
@@ -266,7 +303,7 @@ test('роялти по книге за период считается толь
   assert.equal(r.books[1].royalty_estimate, null);
 });
 
-const dataFor = (k) => ({meta:{date_min:'2026-01-01',date_max:'2026-01-03',account:{currency:'USD'},fact_currencies:['USD']}, campaigns:[{campaign_id:'a',name:'test',state:'ENABLED'}], facts:{campaign_day:ads,target_day:[]}, coverage:coverageFor(ads), kdp:k});
+const dataFor = (k, product = []) => ({meta:{date_min:'2026-01-01',date_max:'2026-01-03',account:{currency:'USD'},fact_currencies:['USD']}, campaigns:[{campaign_id:'a',name:'test',state:'ENABLED'}], facts:{campaign_day:ads,product_day:product,target_day:[]}, coverage:coverageFor(ads), kdp:k});
 
 test('вкладка KDP показывает роялти за экземпляр, дни и книгу', async () => {
   const fixture = dataFor(kdp);
@@ -292,6 +329,40 @@ test('вкладка KDP без внесённых дней объясняет, 
   assert.match(html, /продаж KDP не внесено/);
   assert.match(html, /Ввод KDP/);
   assert.match(html, /Роялти за 1 шт\./);
+});
+
+
+test('обзор и кампании показывают роялти рекламы, когда есть ставки', async () => {
+  const fixture = dataFor(ratesKdp, productDay);
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'},matchMedia:()=>({matches:false})},localStorage:{getItem:()=>null},document:{addEventListener(){}},fetch:async()=>({json:async()=>fixture}),Intl,URLSearchParams,URL,console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
+  vm.runInContext(readFileSync(require.resolve('../app/static/app.js'),'utf8'),ctx);
+  vm.runInContext("state.start='2026-01-01';state.end='2026-01-02';",ctx);
+  const overview = await vm.runInContext('views.overview()',ctx);
+  assert.match(overview, /Роялти рекламы · оценка/);
+  assert.match(overview, /ROAS роялти/);
+  const campaigns = await vm.runInContext('views.campaigns()',ctx);
+  assert.match(campaigns, /Роялти рекл\./);
+  assert.match(campaigns, /ACOS роялти/);
+});
+
+test('без ставок обзор не рисует карточки роялти', async () => {
+  const fixture = dataFor(kdp, productDay);
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'},matchMedia:()=>({matches:false})},localStorage:{getItem:()=>null},document:{addEventListener(){}},fetch:async()=>({json:async()=>fixture}),Intl,URLSearchParams,URL,console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
+  vm.runInContext(readFileSync(require.resolve('../app/static/app.js'),'utf8'),ctx);
+  vm.runInContext("state.start='2026-01-01';state.end='2026-01-02';",ctx);
+  const overview = await vm.runInContext('views.overview()',ctx);
+  assert.doesNotMatch(overview, /Роялти рекламы · оценка/);
+});
+
+
+test('реклама по дням считается даже при пустых продажах KDP', async () => {
+  const r = await client({...ratesKdp, days: []}, ads, coverageFor(ads), 'USD', productDay)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.daily.length, 0);
+  assert.equal(r.ads_daily.length, 2);
+  assert.deepEqual([r.ads_daily[0].date, r.ads_daily[0].spend, r.ads_daily[0].units, r.ads_daily[0].royalty], ['2026-01-02', 0, 0, null]);
+  assert.deepEqual([r.ads_daily[1].date, r.ads_daily[1].spend, r.ads_daily[1].units, r.ads_daily[1].royalty], ['2026-01-01', 6, 3, 10]);
 });
 
 test('отсутствующий KDP не подменяется нулями', async () => {
