@@ -296,7 +296,8 @@ window.LocalAPI = (() => {
       return { ...book, units: { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days } };
     });
     return {
-      available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency, books,
+      available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency,
+      money_basis: DATA.kdp.money_basis === 'estimate_current_prices' ? 'estimate_current_prices' : 'actual', books,
       total_units, total_revenue, total_royalty, estimated_royalty, other_units, ads,
       tacos: currencyOK && coverageOK && completeMetric(4) && total_revenue.covered === days && total_revenue.sum > 0
         ? ads.spend / total_revenue.sum * 100 : null,

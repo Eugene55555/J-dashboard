@@ -601,19 +601,22 @@ function kdpPanel(data) {
   const value = (item, money) => item.sum == null ? '—' : (money ? esc(data.currency || '') + ' ' + fmtMoney(item.sum) : fmtInt(item.sum));
   const metric = (label, item, money = false) => `<div class="kdp-metric"><div class="label">${label}</div><div class="kdp-value">${value(item, money)}</div><div class="sub">${item.covered === item.days ? 'Полное покрытие' : 'Неполное покрытие'}: ${fmtInt(item.covered)} из ${fmtInt(item.days)} дн.${item.covered && item.covered < item.days ? ' · частичная сумма' : ''}</div></div>`;
   const books = Array.isArray(data.books) && data.books.length ? `<details class="kdp-books"><summary>Книги, цены и роялти за единицу · ${fmtInt(data.books.length)}</summary><p class="kdp-note">Цена и роялти за единицу — текущие справочные значения, не исторические цены или подтверждённый доход за период. Количество по книге суммируется только по заполненной разбивке; пусто не означает ноль.</p><div class="kdp-books-grid">${data.books.map((book) => `<article class="kdp-book"><b>${esc(book.title || 'Без названия')}</b><div class="sub">${esc(book.author || '')} · ${esc(book.format || 'формат не указан')} · ${esc(book.asin || '')}</div><div>Продано по разбивке: <b>${fmtInt(book.units.sum)}</b> <span class="sub">(${fmtInt(book.units.covered)} из ${fmtInt(book.units.days)} дн.)</span></div><div>Цена справочная: <b>${book.current_price == null ? '—' : '$ ' + fmtMoney(book.current_price)}</b> <span class="sub">${book.price_observed_at ? 'проверка: ' + esc(String(book.price_observed_at).slice(0, 10)) : 'дата проверки не указана'}</span></div><div>Роялти за 1 шт.: <b>${book.royalty_per_unit == null ? '—' : '$ ' + fmtMoney(book.royalty_per_unit)}</b></div></article>`).join('')}</div></details>` : '';
+  const estimate = data.money_basis === 'estimate_current_prices';
   return `<section class="card kdp-panel">${heading}<div class="card-body">
     <div class="kdp-grid">
       ${metric('Всего продано, шт.', data.total_units)}
-      ${metric('Общая выручка', data.total_revenue, true)}
-      ${metric('Роялти фактические', data.total_royalty, true)}
-      ${metric('Оценка роялти по ставкам', data.estimated_royalty, true)}
+      ${metric(estimate ? 'Выручка · расчёт по ценам' : 'Общая выручка', data.total_revenue, true)}
+      ${metric(estimate ? 'Роялти · расчёт по ставкам' : 'Роялти фактические', data.total_royalty, true)}
+      ${estimate ? '' : metric('Оценка роялти по ставкам', data.estimated_royalty, true)}
       ${metric('Прочие продажи, шт.', data.other_units)}
-      <div class="kdp-metric"><div class="label">Общий ACOS · оценка TACOS</div><div class="kdp-value">${fmtPct(data.tacos, 1)}</div><div class="sub">По загруженным Ads / фактическая выручка KDP</div></div>
+      <div class="kdp-metric"><div class="label">Общий ACOS · оценка TACOS</div><div class="kdp-value">${fmtPct(data.tacos, 1)}</div><div class="sub">${estimate ? 'Расход Ads / расчёт выручки по текущим ценам' : 'Расход Ads / фактическая выручка KDP'}</div></div>
       <div class="kdp-metric"><div class="label">Разница единиц ≈ органика</div><div class="kdp-value">${fmtInt(data.organic_estimate)}</div><div class="sub">KDP − атрибутированные единицы Ads</div></div>
     </div>
-    <p class="kdp-note">Ads: дни со строками отчёта ${fmtInt(data.ads.covered)} из ${fmtInt(data.ads.days)}; полнота исходного отчёта по всем кампаниям не подтверждена. Оценка TACOS доступна только при согласованном покрытии, совпадении валют и фактической выручке за каждый день; отсутствие или неполнота Ads скрывает расчёт. Рекламный ACOS выше — расход / атрибутированная выручка Ads.</p>
+    <p class="kdp-note">Ads: дни со строками отчёта ${fmtInt(data.ads.covered)} из ${fmtInt(data.ads.days)}; полнота исходного отчёта по всем кампаниям не подтверждена. Оценка TACOS доступна только при согласованном покрытии, совпадении валют и выручке за каждый день (фактической или расчётной по ценам); отсутствие или неполнота Ads скрывает расчёт. Рекламный ACOS выше — расход / атрибутированная выручка Ads.</p>
     <p class="kdp-note">Разница единиц — приблизительная оценка, не точная органика: даты продаж и правила атрибуции KDP и Ads различаются. Отрицательные значения возможны.</p>
-    <p class="kdp-note">Оценка роялти рассчитывается по текущим ставкам из справочника и полной разбивке количества по ASIN. Исторические ставки, возвраты и корректировки могут отличаться; фактические роялти вносятся отдельно.</p>
+    <p class="kdp-note">${estimate
+      ? 'Выручка и роялти — расчёт по текущим ценам и ставкам из справочника, а не фактические суммы KDP. При изменении цены прошлые дни пересчитываются, поэтому суммы за прошлое могут измениться.'
+      : 'Оценка роялти рассчитывается по текущим ставкам из справочника и полной разбивке количества по ASIN. Исторические ставки, возвраты и корректировки могут отличаться; фактические роялти вносятся отдельно.'}</p>
     <p class="kdp-note">Обновление KDP: ${esc(data.updated_at || '—')}.</p>
     ${books}
   </div></section>`;

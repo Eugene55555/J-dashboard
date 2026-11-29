@@ -228,6 +228,17 @@ test('оценка роялти не подставляет ноль при от
   assert.equal(r.estimated_royalty.covered,0);
 });
 
+test('режим оценок помечает выручку и роялти как расчёт и не дублирует оценку', async () => {
+  const estimated={...kdp,money_basis:'estimate_current_prices'};
+  const r=await client(estimated, ads.slice(0,1))('start=2026-01-01&end=2026-01-01');
+  assert.equal(r.money_basis,'estimate_current_prices');
+  const html=renderPanel(r);
+  assert.match(html,/Выручка · расчёт по ценам/);
+  assert.match(html,/Роялти · расчёт по ставкам/);
+  assert.doesNotMatch(html,/Оценка роялти по ставкам/);
+  assert.match(html,/пересчитыва/);
+});
+
 test('каталог без единого дня продаж показывает справочник и прочерки без ошибок', async () => {
   const empty={...kdp,days:[],catalog:[{asin:'B000000001',title:'Книга',author:'Автор',format:'Paperback',current_price:9.99,price_observed_at:null,royalty_per_unit:null}]};
   const r=await client(empty,[])('start=2026-01-01&end=2026-01-03');
