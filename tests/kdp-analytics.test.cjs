@@ -109,7 +109,9 @@ test('обзор подключает панель из расшифрованн
   assert.match(html, /30,0%/);
   vm.runInContext("state.status='PAUSED'",ctx);
   const filtered = await vm.runInContext('views.overview()',ctx);
-  assert.match(filtered, /Показатели KDP скрыты/);
+  // KDP — данные всего аккаунта: фильтр статуса их не скрывает, но и не фильтрует.
+  assert.match(filtered, /Роялти всего · KDP/);
+  assert.match(filtered, /весь аккаунт/);
 });
 
 test('цена из каталога не заменяет выручку: TACOS недоступен', async () => {

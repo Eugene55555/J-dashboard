@@ -632,7 +632,11 @@ views.overview = async () => {
   const grain = (state.end && state.start && (Date.parse(state.end) - Date.parse(state.start)) > 62 * 86400000) ? 'week' : 'day';
   p.set('grain', grain);
   const data = await api('/api/overview?' + p);
-  const kdp = window.J_STATIC && window.LocalAPI ? await api('/api/kdp?' + p) : null;
+  // KDP — данные всего аккаунта: фильтры кампаний и статуса к ним не применяются.
+  const kq = new URLSearchParams(p);
+  kq.delete('campaigns');
+  kq.delete('status');
+  const kdp = window.J_STATIC && window.LocalAPI ? await api('/api/kdp?' + kq) : null;
   const cur = data.current, prev = data.previous;
   const s = data.series;
 
@@ -654,7 +658,7 @@ views.overview = async () => {
   // Роялти: для всего аккаунта — все роялти KDP (реклама + органика),
   // при фильтре кампаний KDP не фильтруется, поэтому остаётся только реклама.
   const royalty = data.royalty_ads;
-  const totals = kdp && kdp.available && !kdp.filtered ? kdp : null;
+  const totals = kdp && kdp.available ? kdp : null;
   let royaltyCards = '';
   if (totals && totals.total_royalty && totals.total_royalty.sum != null) {
     const all = totals.total_royalty.sum;
@@ -662,9 +666,9 @@ views.overview = async () => {
     const organic = totals.organic_royalty;
     royaltyCards = `
     <div class="kpi"><div class="label">Роялти всего · KDP</div><div class="value">$${fmtMoney(all)}</div>
-      <div class="delta"></div><div class="sub">реклама ${adsR == null ? '—' : '$' + fmtMoney(adsR)}${organic == null ? '' : ' · органика $' + fmtMoney(organic)}</div></div>
+      <div class="delta"></div><div class="sub">весь аккаунт · реклама ${adsR == null ? '—' : '$' + fmtMoney(adsR)}${organic == null ? '' : ' · органика $' + fmtMoney(organic)}</div></div>
     <div class="kpi"><div class="label">ACOS роялти · всего</div><div class="value">${fmtPct(totals.acos_royalty, 1)}</div>
-      <div class="delta"></div><div class="sub">Расход / все роялти KDP</div></div>
+      <div class="delta"></div><div class="sub">Расход аккаунта / все роялти</div></div>
     <div class="kpi"><div class="label">ROAS роялти · всего</div><div class="value">${fmtRoas(totals.roas_royalty)}</div>
       <div class="delta"></div><div class="sub">Все роялти / расход</div></div>`;
   } else if (royalty && royalty.sum != null) {
