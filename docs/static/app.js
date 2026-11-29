@@ -183,6 +183,7 @@ const TITLES = {
   placements: ['Размещения', 'Top of Search, Rest of Search, Product Pages'],
   products: ['Товары', 'Эффективность по ASIN'],
   changes: ['Изменения', 'Что и когда менялось в аккаунте'],
+  kdp: ['KDP и роялти', 'Продажи, выручка и роялти по дням · весь аккаунт'],
   data: ['Данные', 'Покрытие, запуски и загрузка отчётов'],
 };
 
@@ -202,12 +203,13 @@ function applyFiltersVisibility() {
     label.textContent = mobile ? (b.dataset.short || b.dataset.full) : b.dataset.full;
   });
   $('.filters').classList.toggle('hidden', mobile && !state.filtersOpen);
-  $('.filters').classList.toggle('dates-only', state.view === 'data');
+  const datesOnly = state.view === 'data' || state.view === 'kdp';
+  $('.filters').classList.toggle('dates-only', datesOnly);
   const toggle = $('#filters-toggle');
   if (toggle) {
     toggle.classList.toggle('hidden', !mobile);
     toggle.setAttribute('aria-expanded', String(!mobile || !!state.filtersOpen));
-    toggle.textContent = (state.view === 'data' ? 'Период ' : 'Фильтры ') + (state.filtersOpen ? '▴' : '▾');
+    toggle.textContent = (datesOnly ? 'Период ' : 'Фильтры ') + (state.filtersOpen ? '▴' : '▾');
   }
 }
 
@@ -594,6 +596,34 @@ function targetEventCell(r) {
     <b>${when}</b> · ${esc(fieldLabel(r.last_field))}: ${values}</div>`;
 }
 
+function kdpPanel(data) {
+  const heading = '<div class="card-head"><div><div class="card-title">Продажи KDP и реклама</div><div class="card-sub">Весь аккаунт · выбранный период</div></div></div>';
+  if (!data || !data.available) return `<section class="card">${heading}<div class="card-body">Нет данных KDP за выбранный период или источник не подключён.</div></section>`;
+  if (data.filtered) return `<section class="card">${heading}<div class="card-body">Показатели KDP скрыты: выберите все кампании и все статусы. Продажи KDP относятся ко всему аккаунту и не фильтруются по кампаниям.</div></section>`;
+  const value = (item, money) => item.sum == null ? '—' : (money ? esc(data.currency || '') + ' ' + fmtMoney(item.sum) : fmtInt(item.sum));
+  const metric = (label, item, money = false) => `<div class="kdp-metric"><div class="label">${label}</div><div class="kdp-value">${value(item, money)}</div><div class="sub">${item.covered === item.days ? 'Полное покрытие' : 'Неполное покрытие'}: ${fmtInt(item.covered)} из ${fmtInt(item.days)} дн.${item.covered && item.covered < item.days ? ' · частичная сумма' : ''}</div></div>`;
+  const books = Array.isArray(data.books) && data.books.length ? `<details class="kdp-books"><summary>Книги, цены и роялти за единицу · ${fmtInt(data.books.length)}</summary><p class="kdp-note">Цена и роялти за единицу — текущие справочные значения, не исторические цены или подтверждённый доход за период. Количество по книге суммируется только по заполненной разбивке; пусто не означает ноль.</p><div class="kdp-books-grid">${data.books.map((book) => `<article class="kdp-book"><b>${esc(book.title || 'Без названия')}</b><div class="sub">${esc(book.author || '')} · ${esc(book.format || 'формат не указан')} · ${esc(book.asin || '')}</div><div>Продано по разбивке: <b>${fmtInt(book.units.sum)}</b> <span class="sub">(${fmtInt(book.units.covered)} из ${fmtInt(book.units.days)} дн.)</span></div><div>Цена справочная: <b>${book.current_price == null ? '—' : '$ ' + fmtMoney(book.current_price)}</b> <span class="sub">${book.price_observed_at ? 'проверка: ' + esc(String(book.price_observed_at).slice(0, 10)) : 'дата проверки не указана'}</span></div><div>Роялти за 1 шт.: <b>${book.royalty_per_unit == null ? '—' : '$ ' + fmtMoney(book.royalty_per_unit)}</b></div></article>`).join('')}</div></details>` : '';
+  const estimate = data.money_basis === 'estimate_current_prices';
+  return `<section class="card kdp-panel">${heading}<div class="card-body">
+    <div class="kdp-grid">
+      ${metric('Всего продано, шт.', data.total_units)}
+      ${metric(estimate ? 'Выручка · расчёт по ценам' : 'Общая выручка', data.total_revenue, true)}
+      ${metric(estimate ? 'Роялти · расчёт по ставкам' : 'Роялти фактические', data.total_royalty, true)}
+      ${estimate ? '' : metric('Оценка роялти по ставкам', data.estimated_royalty, true)}
+      ${metric('Прочие продажи, шт.', data.other_units)}
+      <div class="kdp-metric"><div class="label">Общий ACOS · оценка TACOS</div><div class="kdp-value">${fmtPct(data.tacos, 1)}</div><div class="sub">${estimate ? 'Расход Ads / расчёт выручки по текущим ценам' : 'Расход Ads / фактическая выручка KDP'}</div></div>
+      <div class="kdp-metric"><div class="label">Разница единиц ≈ органика</div><div class="kdp-value">${fmtInt(data.organic_estimate)}</div><div class="sub">KDP − атрибутированные единицы Ads</div></div>
+    </div>
+    <p class="kdp-note">Ads: дни со строками отчёта ${fmtInt(data.ads.covered)} из ${fmtInt(data.ads.days)}; полнота исходного отчёта по всем кампаниям не подтверждена. Оценка TACOS доступна только при согласованном покрытии, совпадении валют и выручке за каждый день (фактической или расчётной по ценам); отсутствие или неполнота Ads скрывает расчёт. Рекламный ACOS выше — расход / атрибутированная выручка Ads.</p>
+    <p class="kdp-note">Разница единиц — приблизительная оценка, не точная органика: даты продаж и правила атрибуции KDP и Ads различаются. Отрицательные значения возможны.</p>
+    <p class="kdp-note">${estimate
+      ? 'Выручка и роялти — расчёт по текущим ценам и ставкам из справочника, а не фактические суммы KDP. При изменении цены прошлые дни пересчитываются, поэтому суммы за прошлое могут измениться.'
+      : 'Оценка роялти рассчитывается по текущим ставкам из справочника и полной разбивке количества по ASIN. Исторические ставки, возвраты и корректировки могут отличаться; фактические роялти вносятся отдельно.'}</p>
+    <p class="kdp-note">Обновление KDP: ${esc(data.updated_at || '—')}.</p>
+    ${books}
+  </div></section>`;
+}
+
 /* ---------- views ---------- */
 const views = {};
 
@@ -602,6 +632,7 @@ views.overview = async () => {
   const grain = (state.end && state.start && (Date.parse(state.end) - Date.parse(state.start)) > 62 * 86400000) ? 'week' : 'day';
   p.set('grain', grain);
   const data = await api('/api/overview?' + p);
+  const kdp = window.J_STATIC && window.LocalAPI ? await api('/api/kdp?' + p) : null;
   const cur = data.current, prev = data.previous;
   const s = data.series;
 
@@ -620,6 +651,16 @@ views.overview = async () => {
       deltaHtml: delta(cur.impressions, prev.impressions), sub: `CPM $${fmtNum(cur.impressions ? cur.spend / cur.impressions * 1000 : null)}` }),
   ].join('');
 
+  // Роялти по рекламе — оценка из атрибутированных рекламе экземпляров.
+  const royalty = data.royalty_ads;
+  const royaltyCards = royalty && royalty.sum != null ? `
+    <div class="kpi"><div class="label">Роялти рекламы · оценка</div><div class="value">$${fmtMoney(royalty.sum)}</div>
+      <div class="delta"></div><div class="sub">${fmtInt(royalty.units)} шт. по рекламе${royalty.unknown ? ' · без ставки ' + fmtInt(royalty.unknown) + ' шт.' : ''}</div></div>
+    <div class="kpi"><div class="label">ACOS роялти</div><div class="value">${fmtPct(cur.spend && royalty.sum ? cur.spend / royalty.sum * 100 : null, 1)}</div>
+      <div class="delta"></div><div class="sub">Расход / роялти рекламы</div></div>
+    <div class="kpi"><div class="label">ROAS роялти</div><div class="value">${fmtRoas(cur.spend && royalty.sum ? royalty.sum / cur.spend : null)}</div>
+      <div class="delta"></div><div class="sub">Роялти рекламы / расход</div></div>` : '';
+
   const spending = data.campaigns.filter((c) => c.spend > 0);
   const tops = spending.slice(0, 8);
   const maxSpend = Math.max(...tops.map((c) => c.spend), 1);
@@ -632,7 +673,8 @@ views.overview = async () => {
   const prevGapDays = prevGap.length && (prevCoverage.days || 0) > 0 ? gapDays(prevGap) : 0;
 
   return `
-    <div class="kpis">${cards}</div>
+    <div class="kpis">${cards}${royaltyCards}</div>
+    ${kdp && kdp.available ? kdpPanel(kdp) : ''}
     ${data.data_range.min && data.data_range.min > data.period.start ? notice(`<b>Данные начинаются с ${fmtDate(data.data_range.min)}.</b> За более ранние дни отчётов в базе нет — они не показаны как нули.`) : ''}
     ${gap.length ? notice(`<b>Нет данных за ${fmtInt(gapDayCount)} ${plural(gapDayCount, ['день', 'дня', 'дней'])}: ${gapText(gap)}.</b> Суммы и сравнение с прошлым периодом считаются только по загруженным дням.`) : ''}
     ${prevGapDays ? notice(`<b>Сравнение неполное: в прошлом периоде ${fmtDate(data.period.previous.start)}—${fmtDate(data.period.previous.end)} нет данных за ${fmtInt(prevGapDays)} ${plural(prevGapDays, ['день', 'дня', 'дней'])}: ${gapText(prevGap)}.</b> Дельты «к прошлому периоду» могут быть искажены.`) : ''}
@@ -697,16 +739,9 @@ views.campaigns = async () => {
     impressions: a.impressions + (r.impressions || 0),
   }), { spend: 0, sales: 0, clicks: 0, orders: 0, impressions: 0 });
 
-  return `
-    <div class="card" style="margin-top:16px">
-      <div class="table-tools">
-        <input class="search" id="cmp-search" aria-label="Поиск кампаний" value="${esc(state.campaignSearch)}" placeholder="Поиск по названию или ID…">
-        <span class="pill">${fmtInt(rows.length)} ${plural(rows.length, ['кампания','кампании','кампаний'])}</span>
-        <span class="pill">Расход $${fmtMoney(total.spend)}</span>
-        <span class="pill">Продажи $${fmtMoney(total.sales)}</span>
-        <span class="pill">ACOS ${fmtPct(total.sales ? total.spend / total.sales * 100 : null, 1)}</span>
-      </div>
-      <div id="cmp-table">${tableHtml('campaigns', [
+  const withRoyalty = rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
+  const totalRoyalty = rows.reduce((a, r) => a + (r.royalty || 0), 0);
+  const cols = [
         { key: 'name', label: 'Кампания', left: true, render: (r) => nameCell(r.name, r.state, r.campaign_id) },
         { key: 'state', label: 'Статус', left: true, render: (r) => `<span class="tag ${r.state === 'ENABLED' ? 'ok' : ''}">${esc(r.state)}</span>` },
         { key: 'budget', label: 'Бюджет', render: budgetCell },
@@ -720,7 +755,24 @@ views.campaigns = async () => {
         { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
         { key: 'acos', label: 'ACOS', render: acosCell },
         { key: 'roas', label: 'ROAS', render: (r) => fmtRoas(r.roas) },
-      ], rows, { defaultSort: 'spend' })}</div>
+  ];
+  if (withRoyalty) cols.push(
+        { key: 'royalty', label: 'Роялти рекл.', render: (r) => r.royalty == null ? '—' : '$' + fmtMoney(r.royalty) },
+        { key: 'acos_royalty', label: 'ACOS роялти', render: (r) => fmtPct(r.royalty ? (r.spend || 0) / r.royalty * 100 : null, 1) },
+        { key: 'roas_royalty', label: 'ROAS роялти', render: (r) => fmtRoas(r.royalty ? r.royalty / (r.spend || 0) : null) },
+  );
+
+  return `
+    <div class="card" style="margin-top:16px">
+      <div class="table-tools">
+        <input class="search" id="cmp-search" aria-label="Поиск кампаний" value="${esc(state.campaignSearch)}" placeholder="Поиск по названию или ID…">
+        <span class="pill">${fmtInt(rows.length)} ${plural(rows.length, ['кампания','кампании','кампаний'])}</span>
+        <span class="pill">Расход $${fmtMoney(total.spend)}</span>
+        <span class="pill">Продажи $${fmtMoney(total.sales)}</span>
+        <span class="pill">ACOS ${fmtPct(total.sales ? total.spend / total.sales * 100 : null, 1)}</span>
+        ${withRoyalty ? `<span class="pill">Роялти рекл. $${fmtMoney(totalRoyalty)}</span>` : ''}
+      </div>
+      <div id="cmp-table">${tableHtml('campaigns', cols, rows, { defaultSort: 'spend' })}</div>
     </div>`;
 };
 
@@ -848,10 +900,8 @@ views.placements = async () => {
 views.products = async () => {
   const rows = await api('/api/products?' + query());
   const maxSpend = Math.max(...rows.map((r) => r.spend || 0), 1);
-  return `
-    <div class="card" style="margin-top:16px">
-      <div class="card-head"><div><div class="card-title">ASIN</div><div class="card-sub">товары, которые рекламировались</div></div></div>
-      ${tableHtml('products', [
+  const withRoyalty = rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
+  const cols = [
         { key: 'asin', label: 'ASIN', left: true, render: (r) => `<span class="mono" style="color:#cfe3ff">${esc(r.asin)}</span>` },
         { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => `<span style="color:var(--muted);display:inline-block;max-width:230px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom" title="${esc(r.campaign_id)}">${esc(r.campaign_name || r.campaign_id)}</span>` },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
@@ -862,7 +912,16 @@ views.products = async () => {
         { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
         { key: 'units', label: 'Шт.', render: (r) => fmtInt(r.units) },
         { key: 'acos', label: 'ACOS', render: acosCell },
-      ], rows, { defaultSort: 'spend' })}
+  ];
+  if (withRoyalty) cols.push(
+        { key: 'royalty', label: 'Роялти', render: (r) => r.royalty == null ? '—' : '$' + fmtMoney(r.royalty) },
+        { key: 'acos_royalty', label: 'ACOS роялти', render: (r) => fmtPct(r.royalty ? (r.spend || 0) / r.royalty * 100 : null, 1) },
+        { key: 'roas_royalty', label: 'ROAS роялти', render: (r) => fmtRoas(r.royalty ? r.royalty / (r.spend || 0) : null) },
+  );
+  return `
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><div><div class="card-title">ASIN</div><div class="card-sub">товары, которые рекламировались</div></div></div>
+      ${tableHtml('products', cols, rows, { defaultSort: 'spend' })}
     </div>`;
 };
 
@@ -928,6 +987,47 @@ views.changes = async () => {
       <b style="color:#cfdcf0">Что здесь есть:</b> бюджет, статус, стратегия, надбавки размещений, ставки и ключи — по событиям Amazon и по диффу снимков.<br>
       <b style="color:#cfdcf0">Чего может не быть:</b> точное время правки ставки внутри дня, если Amazon не отдал событие; такие записи помечены как «снимок».
     </div></div></div>`;
+};
+
+views.kdp = async () => {
+  // KDP относится ко всему аккаунту, поэтому выбор кампаний и статуса сюда не передаём.
+  const p = new URLSearchParams();
+  p.set('start', state.start);
+  p.set('end', state.end);
+  const d = await api('/api/kdp?' + p.toString());
+  const head = '<div class="card-head"><div><div class="card-title">KDP: продажи и роялти</div><div class="card-sub">Весь аккаунт · выбор кампаний не применяется</div></div></div>';
+  if (!d.available) return `<section class="card">${head}<div class="card-body">К таблице продаж KDP этот кабинет не подключён.</div></section>`;
+  const estimate = d.money_basis === 'estimate_current_prices';
+  const money = (v) => v == null ? '—' : '$' + fmtMoney(v);
+  const metric = (label, item, unit) => item && item.sum != null
+    ? `<div class="kdp-metric"><div class="label">${label}</div><div class="kdp-value">${unit ? unit + ' ' + fmtMoney(item.sum) : fmtInt(item.sum)}</div><div class="sub">${item.covered === item.days ? 'Полное покрытие' : 'Неполное покрытие'}: ${fmtInt(item.covered)} из ${fmtInt(item.days)} дн.</div></div>`
+    : `<div class="kdp-metric"><div class="label">${label}</div><div class="kdp-value">—</div><div class="sub">Нет данных за период</div></div>`;
+  const kpis = `<section class="card kdp-panel">${head}<div class="card-body">
+    <div class="kdp-grid">
+      ${metric('Всего продано, шт.', d.total_units)}
+      ${metric(estimate ? 'Выручка · расчёт по ценам' : 'Выручка', d.total_revenue, d.currency)}
+      ${metric(estimate ? 'Роялти · расчёт по ставкам' : 'Роялти фактические', d.total_royalty, d.currency)}
+      ${metric('Прочие продажи, шт.', d.other_units)}
+      <div class="kdp-metric"><div class="label">Общий ACOS · оценка TACOS</div><div class="kdp-value">${fmtPct(d.tacos, 1)}</div><div class="sub">Реклама / ${estimate ? 'расчётная' : 'фактическая'} выручка KDP</div></div>
+      <div class="kdp-metric"><div class="label">Разница единиц ≈ органика</div><div class="kdp-value">${fmtInt(d.organic_estimate)}</div><div class="sub">KDP − атрибутированные единицы Ads</div></div>
+    </div>
+    <p class="kdp-note">${estimate ? 'Выручка и роялти считаются формулами из количеств и текущих цен/ставок справочника — это расчёт, а не фактические суммы KDP; при смене цены прошлые дни пересчитываются.' : 'Выручка и роялти внесены как фактические суммы за день.'} Обновление таблицы: ${esc(d.updated_at || '—')}.</p>
+  </div></section>`;
+  const daily = d.daily && d.daily.length ? `<section class="card"><div class="card-head"><div><div class="card-title">По дням</div><div class="card-sub">Новые сверху · ${fmtInt(d.days_with_data)} дн. с данными</div></div></div>
+    <div class="table-wrap"><table><thead><tr><th class="left">Дата</th><th>Продано, шт.</th><th>Выручка</th><th>Роялти</th><th>Реклама, $</th><th>Роялти рекламы</th><th>ACOS дня</th><th>ACOS роялти</th><th>Органика ≈</th></tr></thead><tbody>
+    ${d.daily.map((r) => `<tr><td class="left mono" data-label="Дата">${esc(r.date)}</td><td data-label="Продано, шт.">${fmtInt(r.units)}</td><td data-label="Выручка">${money(r.revenue)}</td><td data-label="Роялти">${money(r.royalty)}</td><td data-label="Реклама, $">${money(r.ads_spend)}</td><td data-label="Роялти рекламы">${money(r.ads_royalty)}</td><td data-label="ACOS дня">${r.ads_spend != null && r.revenue ? fmtPct(r.ads_spend / r.revenue * 100, 1) : '—'}</td><td data-label="ACOS роялти">${r.ads_spend != null && r.ads_royalty ? fmtPct(r.ads_spend / r.ads_royalty * 100, 1) : '—'}</td><td data-label="Органика ≈">${r.organic == null ? '—' : fmtInt(r.organic)}</td></tr>`).join('')}
+    </tbody></table></div></section>` : `<section class="card"><div class="card-body">За выбранный период продаж KDP не внесено. Количества книг вносятся в лист «Ввод KDP»; выручка и роялти считаются формулами из справочника.</div></section>`;
+  const books = d.books || [];
+  const rates = books.filter((b) => b.royalty_per_unit != null).length;
+  const booksCard = `<section class="card"><div class="card-head"><div><div class="card-title">Книги: цена и роялти за экземпляр</div><div class="card-sub">${fmtInt(rates)} из ${fmtInt(books.length)} со ставкой роялти · продано и роялти — за выбранный период</div></div></div>
+    <div class="table-wrap"><table><thead><tr><th class="left">Книга</th><th class="left">Переплёт</th><th>Стр.</th><th>Цена</th><th>Роялти за 1 шт.</th><th>Продано, шт.</th><th>Роялти за период · расчёт</th><th>По рекламе, шт.</th><th>Роялти рекламы</th></tr></thead><tbody>
+    ${books.slice().sort((a, b) => (b.units.sum || 0) - (a.units.sum || 0) || String(a.title).localeCompare(String(b.title), 'ru')).map((b) => `<tr><td class="left" data-label="Книга"><div class="nm">${esc(b.title || 'Без названия')}</div><div class="mono">${esc(b.asin || '')}</div></td><td class="left" data-label="Переплёт">${esc(b.format || '—')}</td><td data-label="Страниц">${fmtInt(b.pages)}</td><td data-label="Цена">${money(b.current_price)}</td><td data-label="Роялти за 1 шт."><b>${money(b.royalty_per_unit)}</b></td><td data-label="Продано, шт.">${fmtInt(b.units.sum)}</td><td data-label="Роялти за период · расчёт">${money(b.royalty_estimate)}</td><td data-label="По рекламе, шт.">${fmtInt(b.ads_units)}</td><td data-label="Роялти рекламы">${money(b.ads_royalty)}</td></tr>`).join('')}
+    </tbody></table></div></section>`;
+  const adsDaily = d.ads_daily && d.ads_daily.length ? `<section class="card"><div class="card-head"><div><div class="card-title">Реклама по дням: роялти</div><div class="card-sub">Только атрибутированные рекламе экземпляры · ${fmtInt(d.ads_daily.length)} дн.</div></div></div>
+    <div class="table-wrap"><table><thead><tr><th class="left">Дата</th><th>Расход</th><th>Шт. по рекламе</th><th>Роялти рекламы</th><th>ROAS роялти</th><th>ACOS роялти</th></tr></thead><tbody>
+    ${d.ads_daily.map((r) => `<tr><td class="left mono" data-label="Дата">${esc(r.date)}</td><td data-label="Расход">${money(r.spend)}</td><td data-label="Шт. по рекламе">${fmtInt(r.units)}</td><td data-label="Роялти рекламы">${money(r.royalty)}</td><td data-label="ROAS роялти">${fmtRoas(r.spend && r.royalty ? r.royalty / r.spend : null)}</td><td data-label="ACOS роялти">${r.spend && r.royalty ? fmtPct(r.spend / r.royalty * 100, 1) : '—'}</td></tr>`).join('')}
+    </tbody></table></div></section>` : '';
+  return `<div class="kdp-view">${kpis}${daily}${adsDaily}${booksCard}</div>`;
 };
 
 views.data = async () => {
@@ -1354,6 +1454,16 @@ async function boot() {
       setPeriod(state.preset === 'custom' ? '7' : state.preset);
     }
     setView(state.view);
+    // Вкладка KDP нужна только кабинету с подключённой таблицей продаж.
+    try {
+      const k = await api('/api/kdp?start=' + state.start + '&end=' + state.end);
+      if (k && k.available) {
+        const nav = $('#nav-kdp');
+        if (nav) nav.classList.remove('hidden');
+      } else if (state.view === 'kdp') {
+        setView('overview');
+      }
+    } catch (err) { /* KDP не подключён — вкладку не показываем */ }
   } catch (err) {
     $('#view').innerHTML = `<div class="card"><div class="card-body"><div class="empty"><b>Нет соединения с базой</b>${esc(err.message)}</div></div></div>`;
   }

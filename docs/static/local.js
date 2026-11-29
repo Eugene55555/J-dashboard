@@ -245,6 +245,136 @@ window.LocalAPI = (() => {
     return { impressions: r[2], clicks: r[3], spend: r[4], orders: r[5], sales: r[6], units: r[7] };
   }
 
+  // Роялти по рекламе — оценка: атрибутированные рекламе экземпляры × ставка
+  // из справочника KDP. Атрибуция рекламная, поэтому это не фактические роялти KDP.
+  function royaltyRates() {
+    const map = new Map();
+    (DATA.kdp && Array.isArray(DATA.kdp.catalog) ? DATA.kdp.catalog : []).forEach((b) => {
+      if (typeof b.royalty_per_unit === 'number' && Number.isFinite(b.royalty_per_unit)) map.set(b.asin, b.royalty_per_unit);
+    });
+    return map;
+  }
+
+  function royaltyFromProductRows(list) {
+    const rates = royaltyRates();
+    if (!rates.size) return null;
+    let units = 0, priced = 0, unknown = 0, total = 0;
+    for (const r of list) {
+      const u = r[11];
+      if (typeof u !== 'number' || !Number.isFinite(u)) continue;
+      units += u;
+      const rate = rates.get(r[4]);
+      if (rate == null) { if (u) unknown += u; continue; }
+      priced += u;
+      total += u * rate;
+    }
+    return { royalty: priced > 0 ? total : null, royalty_units: units,
+      royalty_units_priced: priced, royalty_units_unknown: unknown };
+  }
+
+  function kdpAnalytics(params) {
+    if (!DATA.kdp || !Array.isArray(DATA.kdp.days)) return { available: false };
+    if (params.has('campaigns') || params.get('status')) return { available: true, filtered: true };
+    const { start, end } = windowOf(params);
+    const days = daysBetween(start, end);
+    const counts = new Map();
+    DATA.kdp.days.forEach((row) => counts.set(row.date, (counts.get(row.date) || 0) + 1));
+    const selected = DATA.kdp.days.filter((row) => inWindow(row.date, start, end) && counts.get(row.date) === 1);
+    const field = (name) => {
+      const values = selected.map((row) => row[name]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+      return { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days };
+    };
+    const total_units = field('total_units'), total_revenue = field('total_revenue');
+    const total_royalty = field('total_royalty'), other_units = field('other_units');
+    const rows = DATA.facts.campaign_day.filter((r) => inWindow(r[0], start, end));
+    const ads = { ...sum(rows, factCampaignRow), covered: distinctDays(rows).size, days };
+    const completeMetric = (column) => rows.every((r) => typeof r[column] === 'number' && Number.isFinite(r[column]));
+    // Coverage is generated from loaded rows, so OK is necessary but not independent
+    // proof that Amazon delivered every row. Check internal consistency and label estimates.
+    const coverage = (Array.isArray(DATA.coverage) ? DATA.coverage : []).filter((c) => c.dataset === 'campaign_day' && inWindow(c.date, start, end));
+    const coverageOK = ads.covered === days && coverage.length === days && [...distinctDays(rows)].every((date) => {
+      const records = coverage.filter((c) => c.date === date);
+      const dayRows = rows.filter((r) => r[0] === date);
+      return records.length === 1 && records[0].status === 'OK' && records[0].rows === dayRows.length &&
+        typeof records[0].spend === 'number' && Number.isFinite(records[0].spend) &&
+        dayRows.every((r) => typeof r[4] === 'number' && Number.isFinite(r[4])) &&
+        Math.abs(records[0].spend - dayRows.reduce((n, r) => n + r[4], 0)) < 0.011;
+    });
+    // The account setting alone is not proof: rows carry their own currency, and one
+    // mismatched or empty currency set disables cross-source money math.
+    const factCurrencies = Array.isArray(DATA.meta.fact_currencies) ? DATA.meta.fact_currencies : [];
+    const currencyOK = DATA.kdp.currency === 'USD' && DATA.meta.account && DATA.meta.account.currency === 'USD' &&
+      factCurrencies.length === 1 && factCurrencies[0] === 'USD';
+    const bookCatalog = Array.isArray(DATA.kdp.catalog) ? DATA.kdp.catalog : [];
+    const rates = new Map(bookCatalog.map((book) => [book.asin, book.royalty_per_unit]));
+    const estimates = selected.map((row) => {
+      if (!Number.isSafeInteger(row.total_units) || row.total_units < 0 ||
+          (row.other_units != null && row.other_units !== 0) || !row.units_by_asin || typeof row.units_by_asin !== 'object') return null;
+      const units = Object.entries(row.units_by_asin);
+      if (units.some(([, n]) => !Number.isSafeInteger(n) || n < 0) ||
+          units.reduce((sum, [, n]) => sum + n, 0) !== row.total_units) return null;
+      if (units.some(([asin, n]) => n > 0 && (typeof rates.get(asin) !== 'number' || !Number.isFinite(rates.get(asin)) || rates.get(asin) < 0))) return null;
+      return units.reduce((sum, [asin, n]) => sum + (n ? n * rates.get(asin) : 0), 0);
+    }).filter((v) => v !== null);
+    const estimated_royalty = { sum: estimates.length ? estimates.reduce((a, b) => a + b, 0) : null, covered: estimates.length, days };
+    const productRows = (DATA.facts.product_day || []).filter((r) => inWindow(r[0], start, end));
+    const productByDate = new Map();
+    const productByAsin = new Map();
+    productRows.forEach((r) => {
+      if (!productByDate.has(r[0])) productByDate.set(r[0], []);
+      productByDate.get(r[0]).push(r);
+      if (!productByAsin.has(r[4])) productByAsin.set(r[4], []);
+      productByAsin.get(r[4]).push(r);
+    });
+    const books = bookCatalog.map((book) => {
+      const values = selected.map((row) => row.units_by_asin && row.units_by_asin[book.asin])
+        .filter((v) => typeof v === 'number' && Number.isFinite(v));
+      const units = { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days };
+      const rate = typeof book.royalty_per_unit === 'number' && Number.isFinite(book.royalty_per_unit) ? book.royalty_per_unit : null;
+      const ad = royaltyFromProductRows(productByAsin.get(book.asin) || []);
+      return { ...book, units, royalty_estimate: units.sum != null && rate != null ? units.sum * rate : null,
+        ads_units: ad ? ad.royalty_units : null, ads_royalty: ad ? ad.royalty : null };
+    });
+    // Per-day picture for the dedicated KDP view; ads figures stay next to KDP ones
+    // so a day never mixes sources silently.
+    const adsByDate = new Map();
+    rows.forEach((r) => {
+      const acc = adsByDate.get(r[0]) || { spend: 0, units: 0, spendOK: true, unitsOK: true };
+      if (typeof r[4] === 'number' && Number.isFinite(r[4])) acc.spend += r[4]; else acc.spendOK = false;
+      if (typeof r[7] === 'number' && Number.isFinite(r[7])) acc.units += r[7]; else acc.unitsOK = false;
+      adsByDate.set(r[0], acc);
+    });
+    const adsDaily = [...productByDate.entries()].map(([date, list]) => {
+      const ad = royaltyFromProductRows(list);
+      const spend = list.reduce((n, r) => n + (typeof r[8] === 'number' && Number.isFinite(r[8]) ? r[8] : 0), 0);
+      const units = list.reduce((n, r) => n + (typeof r[11] === 'number' && Number.isFinite(r[11]) ? r[11] : 0), 0);
+      return { date, spend, units, royalty: ad ? ad.royalty : null };
+    }).sort((x, y) => (x.date < y.date ? 1 : -1));
+    const daily = selected.map((row) => {
+      const a = adsByDate.get(row.date);
+      const units = Number.isSafeInteger(row.total_units) ? row.total_units : null;
+      const adRoyalty = royaltyFromProductRows(productByDate.get(row.date) || []);
+      return {
+        date: row.date, units,
+        revenue: typeof row.total_revenue === 'number' ? row.total_revenue : null,
+        royalty: typeof row.total_royalty === 'number' ? row.total_royalty : null,
+        ads_spend: a && a.spendOK ? a.spend : null,
+        ads_units: a && a.unitsOK ? a.units : null,
+        ads_royalty: adRoyalty ? adRoyalty.royalty : null,
+        organic: units != null && a && a.unitsOK ? units - a.units : null,
+      };
+    }).sort((x, y) => (x.date < y.date ? 1 : -1));
+    return {
+      available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency,
+      money_basis: DATA.kdp.money_basis === 'estimate_current_prices' ? 'estimate_current_prices' : 'actual', books, daily, ads_daily: adsDaily,
+      days_with_data: selected.length,
+      total_units, total_revenue, total_royalty, estimated_royalty, other_units, ads,
+      tacos: currencyOK && coverageOK && completeMetric(4) && total_revenue.covered === days && total_revenue.sum > 0
+        ? ads.spend / total_revenue.sum * 100 : null,
+      organic_estimate: coverageOK && completeMetric(7) && total_units.covered === days ? total_units.sum - ads.units : null,
+    };
+  }
+
   function overview(params) {
     const { start, end } = windowOf(params);
     const picked = pickedCampaigns(params);
@@ -263,6 +393,10 @@ window.LocalAPI = (() => {
     const prevStart = addDays(prevEnd, -(length - 1));
     const prevRows = DATA.facts.campaign_day.filter((r) =>
       inWindow(r[0], prevStart, prevEnd) && (!picked || picked.has(r[1])));
+    const windowProduct = (from, to) => (DATA.facts.product_day || []).filter((r) =>
+      inWindow(r[0], from, to) && (!picked || picked.has(r[1])));
+    const royaltyWindow = royaltyFromProductRows(windowProduct(start, end));
+    const royaltyPrev = royaltyFromProductRows(windowProduct(prevStart, prevEnd));
     const previous = ratios(sum(prevRows, factCampaignRow));
     const previous_coverage = {
       days: [...have].filter((d) => inWindow(d, prevStart, prevEnd)).length,
@@ -285,6 +419,11 @@ window.LocalAPI = (() => {
       byCampaign.get(r[1]).push(r);
     });
     const settings = campaignMap();
+    const productByCampaign = new Map();
+    windowProduct(start, end).forEach((r) => {
+      if (!productByCampaign.has(r[1])) productByCampaign.set(r[1], []);
+      productByCampaign.get(r[1]).push(r);
+    });
     const campaigns = [...byCampaign.entries()].map(([id, list]) => {
       const meta = settings.get(id) || {};
       return ratios({
@@ -294,12 +433,17 @@ window.LocalAPI = (() => {
         budget: meta.budget ?? null,
         bid_strategy: meta.bid_strategy || '',
         ...sum(list, factCampaignRow),
+        ...(royaltyFromProductRows(productByCampaign.get(id) || []) || {}),
       });
     }).sort((a, b) => b.spend - a.spend);
 
     return {
       period: { start, end, days: length, previous: { start: prevStart, end: prevEnd } },
       current, previous, series, campaigns,
+      royalty_ads: royaltyWindow ? { sum: royaltyWindow.royalty, units: royaltyWindow.royalty_units,
+        priced: royaltyWindow.royalty_units_priced, unknown: royaltyWindow.royalty_units_unknown } : null,
+      royalty_ads_previous: royaltyPrev ? { sum: royaltyPrev.royalty, units: royaltyPrev.royalty_units,
+        priced: royaltyPrev.royalty_units_priced, unknown: royaltyPrev.royalty_units_unknown } : null,
       data_range: { min: DATA.meta.date_min, max: DATA.meta.date_max,
         days: daysBetween(DATA.meta.date_min, DATA.meta.date_max) },
       coverage,
@@ -332,9 +476,16 @@ window.LocalAPI = (() => {
       if (!totals.has(r[1])) totals.set(r[1], []);
       totals.get(r[1]).push(r);
     });
+    const byProduct = new Map();
+    (DATA.facts.product_day || []).forEach((r) => {
+      if (!inWindow(r[0], start, end) || (picked && !picked.has(r[1]))) return;
+      if (!byProduct.has(r[1])) byProduct.set(r[1], []);
+      byProduct.get(r[1]).push(r);
+    });
     return DATA.campaigns
       .filter((c) => !picked || picked.has(c.campaign_id))
-      .map((c) => ratios({ ...c, ...sum(totals.get(c.campaign_id) || [], factCampaignRow) }))
+      .map((c) => ratios({ ...c, ...sum(totals.get(c.campaign_id) || [], factCampaignRow),
+        ...(royaltyFromProductRows(byProduct.get(c.campaign_id) || []) || {}) }))
       .sort((a, b) => (b.spend || 0) - (a.spend || 0));
   }
 
@@ -525,6 +676,7 @@ window.LocalAPI = (() => {
         campaign_id: first[1], campaign_name: meta.name || first[1],
         ad_group_id: first[2], ad_id: first[3], asin: first[4], marketplace: first[5],
         ...sum(list, (r) => ({ impressions: r[6], clicks: r[7], spend: r[8], orders: r[9], sales: r[10], units: r[11] })),
+        ...(royaltyFromProductRows(list) || {}),
       });
     }).sort((a, b) => b.spend - a.spend);
   }
@@ -589,6 +741,7 @@ window.LocalAPI = (() => {
       case '/api/meta': return meta();
       case '/api/accounts': return { default: DATA.meta.account.id, accounts: [DATA.meta.account] };
       case '/api/overview': return overview(params);
+      case '/api/kdp': return kdpAnalytics(params);
       case '/api/campaigns': return campaignsView(params);
       case '/api/targets': return targetsView(params);
       case '/api/terms': return termsView(params);
