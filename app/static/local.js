@@ -245,6 +245,65 @@ window.LocalAPI = (() => {
     return { impressions: r[2], clicks: r[3], spend: r[4], orders: r[5], sales: r[6], units: r[7] };
   }
 
+  function kdpAnalytics(params) {
+    if (!DATA.kdp || !Array.isArray(DATA.kdp.days)) return { available: false };
+    if (params.has('campaigns') || params.get('status')) return { available: true, filtered: true };
+    const { start, end } = windowOf(params);
+    const days = daysBetween(start, end);
+    const counts = new Map();
+    DATA.kdp.days.forEach((row) => counts.set(row.date, (counts.get(row.date) || 0) + 1));
+    const selected = DATA.kdp.days.filter((row) => inWindow(row.date, start, end) && counts.get(row.date) === 1);
+    const field = (name) => {
+      const values = selected.map((row) => row[name]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+      return { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days };
+    };
+    const total_units = field('total_units'), total_revenue = field('total_revenue');
+    const total_royalty = field('total_royalty'), other_units = field('other_units');
+    const rows = DATA.facts.campaign_day.filter((r) => inWindow(r[0], start, end));
+    const ads = { ...sum(rows, factCampaignRow), covered: distinctDays(rows).size, days };
+    const completeMetric = (column) => rows.every((r) => typeof r[column] === 'number' && Number.isFinite(r[column]));
+    // Coverage is generated from loaded rows, so OK is necessary but not independent
+    // proof that Amazon delivered every row. Check internal consistency and label estimates.
+    const coverage = (Array.isArray(DATA.coverage) ? DATA.coverage : []).filter((c) => c.dataset === 'campaign_day' && inWindow(c.date, start, end));
+    const coverageOK = ads.covered === days && coverage.length === days && [...distinctDays(rows)].every((date) => {
+      const records = coverage.filter((c) => c.date === date);
+      const dayRows = rows.filter((r) => r[0] === date);
+      return records.length === 1 && records[0].status === 'OK' && records[0].rows === dayRows.length &&
+        typeof records[0].spend === 'number' && Number.isFinite(records[0].spend) &&
+        dayRows.every((r) => typeof r[4] === 'number' && Number.isFinite(r[4])) &&
+        Math.abs(records[0].spend - dayRows.reduce((n, r) => n + r[4], 0)) < 0.011;
+    });
+    // The account setting alone is not proof: rows carry their own currency, and one
+    // mismatched or empty currency set disables cross-source money math.
+    const factCurrencies = Array.isArray(DATA.meta.fact_currencies) ? DATA.meta.fact_currencies : [];
+    const currencyOK = DATA.kdp.currency === 'USD' && DATA.meta.account && DATA.meta.account.currency === 'USD' &&
+      factCurrencies.length === 1 && factCurrencies[0] === 'USD';
+    const bookCatalog = Array.isArray(DATA.kdp.catalog) ? DATA.kdp.catalog : [];
+    const rates = new Map(bookCatalog.map((book) => [book.asin, book.royalty_per_unit]));
+    const estimates = selected.map((row) => {
+      if (!Number.isSafeInteger(row.total_units) || row.total_units < 0 ||
+          (row.other_units != null && row.other_units !== 0) || !row.units_by_asin || typeof row.units_by_asin !== 'object') return null;
+      const units = Object.entries(row.units_by_asin);
+      if (units.some(([, n]) => !Number.isSafeInteger(n) || n < 0) ||
+          units.reduce((sum, [, n]) => sum + n, 0) !== row.total_units) return null;
+      if (units.some(([asin, n]) => n > 0 && (typeof rates.get(asin) !== 'number' || !Number.isFinite(rates.get(asin)) || rates.get(asin) < 0))) return null;
+      return units.reduce((sum, [asin, n]) => sum + (n ? n * rates.get(asin) : 0), 0);
+    }).filter((v) => v !== null);
+    const estimated_royalty = { sum: estimates.length ? estimates.reduce((a, b) => a + b, 0) : null, covered: estimates.length, days };
+    const books = bookCatalog.map((book) => {
+      const values = selected.map((row) => row.units_by_asin && row.units_by_asin[book.asin])
+        .filter((v) => typeof v === 'number' && Number.isFinite(v));
+      return { ...book, units: { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days } };
+    });
+    return {
+      available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency, books,
+      total_units, total_revenue, total_royalty, estimated_royalty, other_units, ads,
+      tacos: currencyOK && coverageOK && completeMetric(4) && total_revenue.covered === days && total_revenue.sum > 0
+        ? ads.spend / total_revenue.sum * 100 : null,
+      organic_estimate: coverageOK && completeMetric(7) && total_units.covered === days ? total_units.sum - ads.units : null,
+    };
+  }
+
   function overview(params) {
     const { start, end } = windowOf(params);
     const picked = pickedCampaigns(params);
@@ -589,6 +648,7 @@ window.LocalAPI = (() => {
       case '/api/meta': return meta();
       case '/api/accounts': return { default: DATA.meta.account.id, accounts: [DATA.meta.account] };
       case '/api/overview': return overview(params);
+      case '/api/kdp': return kdpAnalytics(params);
       case '/api/campaigns': return campaignsView(params);
       case '/api/targets': return targetsView(params);
       case '/api/terms': return termsView(params);

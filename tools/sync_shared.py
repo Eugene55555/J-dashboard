@@ -49,6 +49,7 @@ SHARED = (
     "tests/test_ui_build.py",
     "tests/ui-filters.test.cjs",
     "tests/ui-unlock.test.cjs",
+    "tests/kdp-analytics.test.cjs",
     "tests/ui.test.cjs",
     "tools/fix_negative_levels.py",
     "tools/sync_shared.py",

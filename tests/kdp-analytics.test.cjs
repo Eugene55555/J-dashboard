@@ -1,0 +1,234 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const {readFileSync} = require('node:fs');
+
+function coverageFor(rows) {
+  const dates = [...new Set(rows.map(r=>r[0]))];
+  return dates.map(date=>{ const day=rows.filter(r=>r[0]===date); return {dataset:'campaign_day',date,status:'OK',rows:day.length,spend:Math.round(day.reduce((n,r)=>n+(Number(r[4])||0),0)*100)/100}; });
+}
+function client(kdp, campaignDay = [], coverage = coverageFor(campaignDay), currency = 'USD') {
+  const data = {meta:{date_min:'2026-01-01',date_max:'2026-01-03',account:{currency},fact_currencies:[currency]}, campaigns:[{campaign_id:'a',state:'ENABLED'}], facts:{campaign_day:campaignDay,target_day:[]}, coverage, kdp};
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'}}, fetch:async()=>({json:async()=>data}), URL, URLSearchParams, Intl, console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
+  return path => ctx.window.LocalAPI.handle('/api/kdp?'+path);
+}
+
+const ads = [
+  ['2026-01-01','a',100,3,10,1,20,1],
+  ['2026-01-02','a',100,3,5,1,10,2],
+  ['2026-01-03','a',100,3,9,1,12,1],
+];
+const kdp = {currency:'USD', updated_at:'2026-01-04', catalog:[], days:[
+  {date:'2026-01-01',total_units:2,total_revenue:50,total_royalty:8,other_units:0,units_by_asin:{}},
+  {date:'2026-01-02',total_units:0,total_revenue:0,total_royalty:0,other_units:0,units_by_asin:{}},
+  {date:'2026-01-03',total_units:9,total_revenue:90,total_royalty:18,other_units:1,units_by_asin:{}},
+]};
+
+test('полный период: реальные продажи и роялти, TACOS и приблизительная разница единиц', async () => {
+  const r = await client(kdp, ads)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.available, true);
+  assert.equal(r.total_units.sum, 2);
+  assert.equal(r.total_revenue.sum, 50);
+  assert.equal(r.total_royalty.sum, 8);
+  assert.equal(r.total_royalty.covered, 2);
+  assert.equal(r.ads.spend, 15);
+  assert.equal(r.tacos, 30);
+  assert.equal(r.organic_estimate, -1);
+});
+
+test('фильтр кампаний или статуса скрывает аккаунтные суммы, даже неизвестные и пустые ID', async () => {
+  for (const filter of ['campaigns=a','campaigns=unknown','campaigns=','status=PAUSED','status=BOGUS']) {
+    const r = await client(kdp, ads)('start=2026-01-01&end=2026-01-02&' + filter);
+    assert.equal(r.filtered, true, filter);
+    assert.equal(r.total_units, undefined, filter);
+    assert.equal(r.tacos, undefined, filter);
+  }
+});
+
+test('дубли дня не создают ложное полное покрытие', async () => {
+  const duplicated = {...kdp,days:[kdp.days[0],kdp.days[0]]};
+  const r = await client(duplicated, ads)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.total_revenue.covered, 0);
+  assert.equal(r.tacos, null);
+});
+
+test('неполные данные: отдельное покрытие и нули, никакого TACOS и органики', async () => {
+  const partial = {...kdp, days:[{...kdp.days[0],total_revenue:null,total_royalty:0}, {...kdp.days[1],total_royalty:null}]};
+  const r = await client(partial, ads.slice(0,1))('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.total_revenue.sum, 0);
+  assert.equal(r.total_revenue.covered, 1);
+  assert.equal(r.total_royalty.sum, 0);
+  assert.equal(r.total_royalty.covered, 1);
+  assert.equal(r.ads.covered, 1);
+  assert.equal(r.tacos, null);
+  assert.equal(r.organic_estimate, null);
+});
+
+test('пропущенный расход или число рекламных единиц не равны нулю', async () => {
+  const broken = ads.slice(0,2).map(r=>r.slice());
+  broken[1][4] = null; broken[1][7] = null;
+  const r = await client(kdp, broken)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.tacos, null);
+  assert.equal(r.organic_estimate, null);
+});
+
+function renderPanel(data) {
+  const ctx = vm.createContext({window:{},localStorage:{getItem:()=>null},document:{addEventListener(){}},Intl,URLSearchParams});
+  vm.runInContext(readFileSync(require.resolve('../app/static/app.js'),'utf8'),ctx);
+  ctx.fixture = data;
+  return vm.runInContext('kdpPanel(fixture)',ctx);
+}
+
+test('панель раскрывает частичные суммы, покрытие и предупреждение об атрибуции', async () => {
+  const partial = {...kdp,days:[{...kdp.days[0],total_royalty:0}, {...kdp.days[1],total_royalty:null}]};
+  const r = await client(partial, ads)('start=2026-01-01&end=2026-01-02');
+  const html = renderPanel(r);
+  assert.match(html, /Роялти/);
+  assert.match(html, /0,00/);
+  assert.match(html, /1 из 2/);
+  assert.match(html, /неполное|частичн/i);
+  assert.match(html, /атрибуц/i);
+  assert.match(html, /−1|-1/);
+  assert.match(html, /TACOS/);
+});
+
+test('панель поясняет отсутствие и ограничение по фильтру', () => {
+  assert.match(renderPanel({available:false}), /нет данных/i);
+  assert.match(renderPanel({available:true,filtered:true}), /все кампании/i);
+});
+
+test('обзор подключает панель из расшифрованного статического payload и учитывает фильтр', async () => {
+  const data = {meta:{date_min:'2026-01-01',date_max:'2026-01-03',account:{currency:'USD'},fact_currencies:['USD']}, campaigns:[{campaign_id:'a',name:'test',state:'ENABLED'}], facts:{campaign_day:ads,target_day:[]}, coverage:coverageFor(ads), kdp};
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'},matchMedia:()=>({matches:false})},localStorage:{getItem:()=>null},document:{addEventListener(){}},fetch:async()=>({json:async()=>data}),Intl,URLSearchParams,URL,console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
+  vm.runInContext(readFileSync(require.resolve('../app/static/app.js'),'utf8'),ctx);
+  vm.runInContext("state.start='2026-01-01'; state.end='2026-01-02';",ctx);
+  const html = await vm.runInContext('views.overview()',ctx);
+  assert.match(html, /Продажи KDP и реклама/);
+  assert.match(html, /30,0%/);
+  vm.runInContext("state.status='PAUSED'",ctx);
+  const filtered = await vm.runInContext('views.overview()',ctx);
+  assert.match(filtered, /Показатели KDP скрыты/);
+});
+
+test('цена из каталога не заменяет выручку: TACOS недоступен', async () => {
+  const noRevenue = {...kdp, catalog:[{asin:'TEST',current_price:99,royalty_per_unit:7}], days:kdp.days.map(d=>({...d,total_revenue:null,total_royalty:null}))};
+  const r = await client(noRevenue, ads)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.total_revenue.sum, null);
+  assert.equal(r.total_royalty.sum, null);
+  assert.equal(r.tacos, null);
+});
+
+test('нулевая выручка не разрешает деление, нулевые роялти и продажи видны', async () => {
+  const r = await client(kdp, ads)('start=2026-01-02&end=2026-01-02');
+  assert.equal(r.total_units.sum, 0);
+  assert.equal(r.total_revenue.sum, 0);
+  assert.equal(r.total_royalty.sum, 0);
+  assert.equal(r.tacos, null);
+  assert.equal(r.organic_estimate, -2);
+});
+
+test('суммы разных валют не смешиваются для TACOS', async () => {
+  const r = await client({...kdp,currency:'EUR'}, ads)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.tacos, null);
+});
+
+test('цены и ставки роялти доступны по ASIN; количество — только по введённой разбивке', async () => {
+  const withBooks = {...kdp,
+    catalog:[{asin:'B000000001',author:'Автор',title:'Книга',format:'Paperback',pages:120,current_price:12.99,price_observed_at:'2026-01-04',royalty_per_unit:3.5},
+             {asin:'B000000002',author:'Автор',title:'Другая',format:'Hardcover',pages:140,current_price:null,price_observed_at:null,royalty_per_unit:null}],
+    days:[{...kdp.days[0],units_by_asin:{B000000001:2,B000000002:0}}, {...kdp.days[1],units_by_asin:{B000000001:1}}]};
+  const r=await client(withBooks, ads)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.books.length, 2);
+  assert.equal(r.books[0].units.sum, 3);
+  assert.equal(r.books[0].units.covered, 2);
+  assert.equal(r.books[1].units.sum, 0);
+  assert.equal(r.books[1].units.covered, 1);
+  const html=renderPanel(r);
+  assert.match(html, /B000000001/);
+  assert.match(html, /Paperback/);
+  assert.match(html, /12,99/);
+  assert.match(html, /3,50/);
+  assert.match(html, /текущ/i);
+  assert.match(html, /не историческ/i);
+});
+
+test('названия и идентификаторы книг экранируются перед выводом в HTML', async () => {
+  const injected = {...kdp, catalog:[{asin:'B000000001', title:'<img src=x onerror=alert(1)>', author:'<script>evil()</script>', format:'Paperback', current_price:9.99, royalty_per_unit:null}],days:kdp.days};
+  const r = await client(injected, ads)('start=2026-01-01&end=2026-01-02');
+  const html = renderPanel(r);
+  assert.doesNotMatch(html, /<script>evil\(\)<\/script>/);
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /&lt;img/);
+});
+
+test('ошибка, частичное или отсутствующее покрытие Ads скрывает TACOS и органику', async () => {
+  for (const status of ['PARTIAL','ERROR',null]) {
+    const coverage = status ? [{dataset:'campaign_day',date:'2026-01-01',status}] : [];
+    const r = await client(kdp, ads.slice(0,1), coverage)('start=2026-01-01&end=2026-01-01');
+    assert.equal(r.tacos, null, String(status));
+    assert.equal(r.organic_estimate, null, String(status));
+  }
+});
+
+test('расхождение количества строк или расхода с coverage скрывает производные метрики', async () => {
+  for (const delta of [{rows:2}, {spend:999}, {}]) {
+    const c={...coverageFor(ads.slice(0,1))[0],...delta};
+    if (!Object.keys(delta).length) delete c.rows;
+    const r=await client(kdp,ads.slice(0,1),[c])('start=2026-01-01&end=2026-01-01');
+    assert.equal(r.tacos,null);
+    assert.equal(r.organic_estimate,null);
+  }
+});
+
+test('валюта рекламы должна совпадать с USD KDP', async () => {
+  const r = await client(kdp, ads.slice(0,1), coverageFor(ads.slice(0,1)), 'EUR')('start=2026-01-01&end=2026-01-01');
+  assert.equal(r.tacos, null);
+});
+
+test('смешанные или отсутствующие валюты самих строк Ads скрывают TACOS', async () => {
+  for (const currencies of [['USD','EUR'], [], ['EUR']]) {
+    const data={meta:{date_min:'2026-01-01',date_max:'2026-01-01',account:{currency:'USD'},fact_currencies:currencies},campaigns:[{campaign_id:'a',state:'ENABLED'}],facts:{campaign_day:ads.slice(0,1),target_day:[]},coverage:coverageFor(ads.slice(0,1)),kdp};
+    const ctx=vm.createContext({window:{J_STATIC:{dataUrl:'data.json'}},fetch:async()=>({json:async()=>data}),URL,URLSearchParams,Intl,console});
+    vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
+    const r=await ctx.window.LocalAPI.handle('/api/kdp?start=2026-01-01&end=2026-01-01');
+    assert.equal(r.tacos,null,JSON.stringify(currencies));
+  }
+});
+
+test('даже OK отмечается как оценка, так как статус Ads не доказывает полноту исходного отчёта', async () => {
+  const r=await client(kdp, ads.slice(0,1))('start=2026-01-01&end=2026-01-01');
+  const html=renderPanel(r);
+  assert.match(html, /общий ACOS[^<]*(оцен|приблиз)/i);
+  assert.match(html, /полнот[аы].{0,80}не подтвержд/i);
+});
+
+test('оценка роялти считает количество по каждому ASIN умноженное на введённую ставку, отдельно от факта', async () => {
+  const fixture={...kdp,catalog:[{asin:'B000000001',royalty_per_unit:3.5}],days:[
+    {date:'2026-01-01',total_units:2,total_revenue:null,total_royalty:null,other_units:0,units_by_asin:{B000000001:2}},
+    {date:'2026-01-02',total_units:0,total_revenue:null,total_royalty:0,other_units:0,units_by_asin:{}}]};
+  const r=await client(fixture,ads)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.estimated_royalty.sum,7);
+  assert.equal(r.estimated_royalty.covered,2);
+  assert.equal(r.total_royalty.sum,0);
+  assert.equal(r.total_royalty.covered,1);
+  const html=renderPanel(r);
+  assert.match(html,/оценка роялти/i);
+  assert.match(html,/7,00/);
+  assert.match(html,/текущ.*ставк/i);
+});
+
+test('оценка роялти не подставляет ноль при отсутствии ставки или неполной разбивке', async () => {
+  const fixture={...kdp,catalog:[{asin:'B000000001',royalty_per_unit:null}],days:[
+    {date:'2026-01-01',total_units:2,total_revenue:null,total_royalty:null,other_units:0,units_by_asin:{B000000001:2}},
+    {date:'2026-01-02',total_units:1,total_revenue:null,total_royalty:null,other_units:null,units_by_asin:{}}]};
+  const r=await client(fixture,ads)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.estimated_royalty.sum,null);
+  assert.equal(r.estimated_royalty.covered,0);
+});
+
+test('отсутствующий KDP не подменяется нулями', async () => {
+  const result = await client(undefined)('start=2026-01-01&end=2026-01-01');
+  assert.equal(result.available, false);
+});

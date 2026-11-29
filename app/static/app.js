@@ -594,6 +594,31 @@ function targetEventCell(r) {
     <b>${when}</b> · ${esc(fieldLabel(r.last_field))}: ${values}</div>`;
 }
 
+function kdpPanel(data) {
+  const heading = '<div class="card-head"><div><div class="card-title">Продажи KDP и реклама</div><div class="card-sub">Весь аккаунт · выбранный период</div></div></div>';
+  if (!data || !data.available) return `<section class="card">${heading}<div class="card-body">Нет данных KDP за выбранный период или источник не подключён.</div></section>`;
+  if (data.filtered) return `<section class="card">${heading}<div class="card-body">Показатели KDP скрыты: выберите все кампании и все статусы. Продажи KDP относятся ко всему аккаунту и не фильтруются по кампаниям.</div></section>`;
+  const value = (item, money) => item.sum == null ? '—' : (money ? esc(data.currency || '') + ' ' + fmtMoney(item.sum) : fmtInt(item.sum));
+  const metric = (label, item, money = false) => `<div class="kdp-metric"><div class="label">${label}</div><div class="kdp-value">${value(item, money)}</div><div class="sub">${item.covered === item.days ? 'Полное покрытие' : 'Неполное покрытие'}: ${fmtInt(item.covered)} из ${fmtInt(item.days)} дн.${item.covered && item.covered < item.days ? ' · частичная сумма' : ''}</div></div>`;
+  const books = Array.isArray(data.books) && data.books.length ? `<details class="kdp-books"><summary>Книги, цены и роялти за единицу · ${fmtInt(data.books.length)}</summary><p class="kdp-note">Цена и роялти за единицу — текущие справочные значения, не исторические цены или подтверждённый доход за период. Количество по книге суммируется только по заполненной разбивке; пусто не означает ноль.</p><div class="kdp-books-grid">${data.books.map((book) => `<article class="kdp-book"><b>${esc(book.title || 'Без названия')}</b><div class="sub">${esc(book.author || '')} · ${esc(book.format || 'формат не указан')} · ${esc(book.asin || '')}</div><div>Продано по разбивке: <b>${fmtInt(book.units.sum)}</b> <span class="sub">(${fmtInt(book.units.covered)} из ${fmtInt(book.units.days)} дн.)</span></div><div>Цена справочная: <b>${book.current_price == null ? '—' : '$ ' + fmtMoney(book.current_price)}</b> <span class="sub">${book.price_observed_at ? 'проверка: ' + esc(String(book.price_observed_at).slice(0, 10)) : 'дата проверки не указана'}</span></div><div>Роялти за 1 шт.: <b>${book.royalty_per_unit == null ? '—' : '$ ' + fmtMoney(book.royalty_per_unit)}</b></div></article>`).join('')}</div></details>` : '';
+  return `<section class="card kdp-panel">${heading}<div class="card-body">
+    <div class="kdp-grid">
+      ${metric('Всего продано, шт.', data.total_units)}
+      ${metric('Общая выручка', data.total_revenue, true)}
+      ${metric('Роялти фактические', data.total_royalty, true)}
+      ${metric('Оценка роялти по ставкам', data.estimated_royalty, true)}
+      ${metric('Прочие продажи, шт.', data.other_units)}
+      <div class="kdp-metric"><div class="label">Общий ACOS · оценка TACOS</div><div class="kdp-value">${fmtPct(data.tacos, 1)}</div><div class="sub">По загруженным Ads / фактическая выручка KDP</div></div>
+      <div class="kdp-metric"><div class="label">Разница единиц ≈ органика</div><div class="kdp-value">${fmtInt(data.organic_estimate)}</div><div class="sub">KDP − атрибутированные единицы Ads</div></div>
+    </div>
+    <p class="kdp-note">Ads: дни со строками отчёта ${fmtInt(data.ads.covered)} из ${fmtInt(data.ads.days)}; полнота исходного отчёта по всем кампаниям не подтверждена. Оценка TACOS доступна только при согласованном покрытии, совпадении валют и фактической выручке за каждый день; отсутствие или неполнота Ads скрывает расчёт. Рекламный ACOS выше — расход / атрибутированная выручка Ads.</p>
+    <p class="kdp-note">Разница единиц — приблизительная оценка, не точная органика: даты продаж и правила атрибуции KDP и Ads различаются. Отрицательные значения возможны.</p>
+    <p class="kdp-note">Оценка роялти рассчитывается по текущим ставкам из справочника и полной разбивке количества по ASIN. Исторические ставки, возвраты и корректировки могут отличаться; фактические роялти вносятся отдельно.</p>
+    <p class="kdp-note">Обновление KDP: ${esc(data.updated_at || '—')}.</p>
+    ${books}
+  </div></section>`;
+}
+
 /* ---------- views ---------- */
 const views = {};
 
@@ -602,6 +627,7 @@ views.overview = async () => {
   const grain = (state.end && state.start && (Date.parse(state.end) - Date.parse(state.start)) > 62 * 86400000) ? 'week' : 'day';
   p.set('grain', grain);
   const data = await api('/api/overview?' + p);
+  const kdp = window.J_STATIC && window.LocalAPI ? await api('/api/kdp?' + p) : null;
   const cur = data.current, prev = data.previous;
   const s = data.series;
 
@@ -633,6 +659,7 @@ views.overview = async () => {
 
   return `
     <div class="kpis">${cards}</div>
+    ${kdp && kdp.available ? kdpPanel(kdp) : ''}
     ${data.data_range.min && data.data_range.min > data.period.start ? notice(`<b>Данные начинаются с ${fmtDate(data.data_range.min)}.</b> За более ранние дни отчётов в базе нет — они не показаны как нули.`) : ''}
     ${gap.length ? notice(`<b>Нет данных за ${fmtInt(gapDayCount)} ${plural(gapDayCount, ['день', 'дня', 'дней'])}: ${gapText(gap)}.</b> Суммы и сравнение с прошлым периодом считаются только по загруженным дням.`) : ''}
     ${prevGapDays ? notice(`<b>Сравнение неполное: в прошлом периоде ${fmtDate(data.period.previous.start)}—${fmtDate(data.period.previous.end)} нет данных за ${fmtInt(prevGapDays)} ${plural(prevGapDays, ['день', 'дня', 'дней'])}: ${gapText(prevGap)}.</b> Дельты «к прошлому периоду» могут быть искажены.`) : ''}
