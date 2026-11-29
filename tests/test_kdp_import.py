@@ -36,11 +36,27 @@ class KdpImportTest(unittest.TestCase):
         result = parse_sheet([headers['input'][:6] + asins + [headers['input'][6]], day], catalog, headers)
         self.assertEqual(result['days'][0]['date'], '2025-12-09')
         self.assertEqual(result['days'][0]['total_units'], 0)
-        self.assertIsNone(result['days'][0]['total_revenue'])
+        # нулевые заказы при полной разбивке дают 0 выручки — это факт, а не догадка
+        self.assertEqual(result['days'][0]['total_revenue'], 0)
         self.assertEqual(result['days'][0]['total_royalty'], 0)
+        self.assertEqual(result['days'][0]['basis'], 'breakdown')
         self.assertEqual(result['days'][0]['units_by_asin'], {asins[0]: 0})
         self.assertEqual(result['catalog'][0]['format'], 'Paperback')
         self.assertIsNone(result['catalog'][0]['royalty_per_unit'])
+
+    def test_missing_breakdown_falls_back_to_sheet_values(self):
+        from ingest.kdp import parse_sheet
+        asins = [f'B{i:09d}' for i in range(5)]
+        headers = {'input': ['Date', 'Orders', 'C', 'D', 'Revenue', 'Royalty', 'Other'],
+                   'catalog': ['ASIN', 'Author', 'Title', 'Pages', 'Price', 'Royalty', 'Observed', 'Link'],
+                   'asins': asins[:]}
+        catalog = [headers['catalog']] + [[a, 'A', 'Book (Paperback)', 100, 9.99, 3.0, 46000] for a in asins]
+        day = [46000, 3, '', '', 30.0, 9.0] + [''] * 5 + ['']
+        result = parse_sheet([headers['input'][:6] + asins + [headers['input'][6]], day], catalog, headers)
+        rec = result['days'][0]
+        self.assertEqual(rec['basis'], 'sheet')
+        self.assertEqual(rec['total_revenue'], 30.0)
+        self.assertEqual(rec['total_royalty'], 9.0)
 
     def test_reimport_replaces_atomically_and_rejects_bad_values(self):
         import json
@@ -64,6 +80,12 @@ class KdpImportTest(unittest.TestCase):
         class Service:
             def spreadsheets(self): return self
             def values(self): return values
+            def get(self, **kwargs):
+                class Meta:
+                    def execute(self_inner):
+                        return {'sheets': [{'properties': {'title': 'Ввод KDP'}},
+                                           {'properties': {'title': 'Справочник книг'}}]}
+                return Meta()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'private' / 'eugene.json'
             import_snapshot(Service(), 'sheet-id', headers, path)

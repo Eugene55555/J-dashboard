@@ -22,7 +22,10 @@ class RealLayoutTest(unittest.TestCase):
         rows, catalog = sample()
         result = parse_sheet(rows, catalog, HEADERS)
         self.assertEqual(result['days'][0]['units_by_asin'], {ASINS[0]: 1})
-        self.assertEqual(result['days'][0]['total_revenue'], 12.34)
+        # разбивка полная → деньги считаются по цене книги, значение из E сохраняется отдельно
+        self.assertEqual(result['days'][0]['total_revenue'], 9.99)
+        self.assertEqual(result['days'][0]['revenue_sheet'], 12.34)
+        self.assertEqual(result['days'][0]['basis'], 'breakdown')
         self.assertEqual(result['catalog'][0]['pages'], 120)
         self.assertEqual(result['catalog'][0]['title'], 'Book')
         self.assertEqual(result['catalog'][0]['format'], 'Paperback')
@@ -37,6 +40,12 @@ class RealLayoutTest(unittest.TestCase):
         class Service:
             def spreadsheets(self): return self
             def values(self): return v
+            def get(self, **kwargs):
+                class Meta:
+                    def execute(self_inner):
+                        return {'sheets': [{'properties': {'title': 'Ввод KDP'}},
+                                           {'properties': {'title': 'Справочник книг'}}]}
+                return Meta()
         with TemporaryDirectory() as tmp:
             import_snapshot(Service(), 'sheet', HEADERS, Path(tmp)/'private'/'dimon.json')
         self.assertEqual(v.kwargs['ranges'], ["'Ввод KDP'!A4:AC", "'Справочник книг'!A:H"])
@@ -92,6 +101,12 @@ class RealLayoutTest(unittest.TestCase):
         class Service:
             def spreadsheets(self): return self
             def values(self): return v
+            def get(self, **kwargs):
+                class Meta:
+                    def execute(self_inner):
+                        return {'sheets': [{'properties': {'title': 'Ввод KDP'}},
+                                           {'properties': {'title': 'Справочник книг'}}]}
+                return Meta()
         with TemporaryDirectory() as tmp:
             import_snapshot(Service(), 'sheet', headers, Path(tmp) / 'eugene.json')
         self.assertEqual(v.kwargs['ranges'], ["'Ввод KDP'!A4:AB", "'Справочник книг'!A:H"])

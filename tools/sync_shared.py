@@ -42,6 +42,7 @@ SHARED = (
     "tests/test_history_pull.py",
     "tests/test_history_view.py",
     "tests/test_ingest.py",
+    "tests/test_kdp_history.py",
     "tests/test_kdp_real_layout.py",
     "tests/test_login_throttle.py",
     "tests/test_settings_views.py",

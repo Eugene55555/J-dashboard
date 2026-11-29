@@ -404,3 +404,93 @@ test('отсутствующий KDP не подменяется нулями', 
   const result = await client(undefined)('start=2026-01-01&end=2026-01-01');
   assert.equal(result.available, false);
 });
+
+function uiCtx(fixture) {
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'},matchMedia:()=>({matches:false})},localStorage:{getItem:()=>null},document:{addEventListener(){}},fetch:async()=>({json:async()=>fixture}),Intl,URLSearchParams,URL,console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
+  vm.runInContext(readFileSync(require.resolve('../app/static/app.js'),'utf8'),ctx);
+  vm.runInContext("state.start='2026-01-01';state.end='2026-01-02';",ctx);
+  return ctx;
+}
+
+const taxedKdp = {...ratesKdp, settings:{withholding_pct:30, targets:[{scope:'ALL',metric:'target_roas_royalty',value:2.0}]}};
+
+test('прибыль считается после удержания и сверяется с целью', async () => {
+  const r = await client(taxedKdp, ads, coverageFor(ads), 'USD', productDay)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.settings.withholding_pct, 30);
+  // роялти 8 + 0 = 8 → после удержания 5.6; расход 15 → прибыль -9.4
+  assert.equal(r.royalty_after_tax, 5.6);
+  assert.equal(r.profit, -9.4);
+  assert.equal(r.poas, 0.3733);
+  assert.equal(r.target_status, 'bad');
+});
+
+test('без удержания прибыль равна роялти минус расход', async () => {
+  const r = await client(ratesKdp, ads, coverageFor(ads), 'USD', productDay)('start=2026-01-01&end=2026-01-02');
+  assert.equal(r.settings.withholding_pct, 0);
+  assert.equal(r.profit, -7);
+});
+
+test('обзор показывает прибыль, POAS и точку безубыточности, когда есть цели', async () => {
+  const ctx = uiCtx(dataFor(taxedKdp, productDay));
+  const html = await vm.runInContext('views.overview()',ctx);
+  assert.match(html, /Прибыль · оценка/);
+  assert.match(html, /POAS роялти/);
+  assert.match(html, /Точка безубыточности/);
+  assert.match(html, /вне цели/);
+});
+
+test('книги и товары: прибыль, светофор и ссылка на карточку Amazon', async () => {
+  const ctx = uiCtx(dataFor(taxedKdp, productDay));
+  const kdpView = await vm.runInContext('views.kdp()',ctx);
+  assert.match(kdpView, /Прибыль/);
+  assert.match(kdpView, /https:\/\/www\.amazon\.com\/dp\/B000000001/);
+  const products = await vm.runInContext('views.products()',ctx);
+  assert.match(products, /https:\/\/www\.amazon\.com\/dp\/B000000001/);
+  const campaigns = await vm.runInContext('views.campaigns()',ctx);
+  assert.match(campaigns, /Прибыль/);
+  assert.match(campaigns, /Цель/);
+});
+
+test('вкладка KDP объясняет базу расчёта дня', async () => {
+  const withBasis = {...ratesKdp, days:[{date:'2026-01-01',total_units:2,total_revenue:20,total_royalty:8,other_units:0,units_by_asin:{B000000001:2},basis:'breakdown'},
+    {date:'2026-01-02',total_units:0,total_revenue:0,total_royalty:0,other_units:0,units_by_asin:{},basis:'sheet'}]};
+  const ctx = uiCtx(dataFor(withBasis, productDay));
+  const html = await vm.runInContext('views.kdp()',ctx);
+  assert.match(html, /цены на дату/);
+  assert.match(html, /итог из таблицы/);
+});
+
+test('журнал изменений показывает эффект правки за 7 дней до и после', async () => {
+  const days = [];
+  for (let i = 0; i < 16; i++) {
+    const date = new Date(Date.UTC(2025, 11, 25 + i)).toISOString().slice(0, 10);
+    days.push([date, 'a', 100, 3, 2, 1, 20, 1]);
+  }
+  const change = {change_date: '2026-01-02', campaign_id: 'a', entity_type: 'CAMPAIGN', field: 'BID_AMOUNT',
+    old_value: '0.50', new_value: '0.80', entity_label: 'тестовая кампания', source: 'AMAZON_HISTORY', change_ts: '2026-01-02T10:00:00'};
+  const fixture = {...dataFor(ratesKdp, productDay), facts:{campaign_day:days, product_day:productDay, target_day:[]},
+    coverage: coverageFor(days), changes:[change], adgroups: []};
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'},matchMedia:()=>({matches:false})},localStorage:{getItem:()=>null},document:{addEventListener(){}},fetch:async()=>({json:async()=>fixture}),Intl,URLSearchParams,URL,console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
+  vm.runInContext(readFileSync(require.resolve('../app/static/app.js'),'utf8'),ctx);
+  const rows = await ctx.window.LocalAPI.handle('/api/changes?start=2025-12-25&end=2026-01-09');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].effect.before.days, 7);
+  assert.equal(rows[0].effect.after.days, 7);
+  assert.equal(rows[0].effect.before.spend, 14);
+  vm.runInContext("state.start='2025-12-25';state.end='2026-01-09';",ctx);
+  const html = await vm.runInContext('views.changes()',ctx);
+  assert.match(html, /Эффект · 7 дн\. до/);
+});
+
+test('эффект не считается, когда по одну сторону меньше трёх дней с данными', async () => {
+  const fixture = {...dataFor(ratesKdp, productDay), facts:{campaign_day:ads, product_day:productDay, target_day:[]},
+    coverage: coverageFor(ads), changes:[{change_date: '2026-01-02', campaign_id: 'a', entity_type: 'CAMPAIGN',
+      field: 'STATUS', old_value: 'ENABLED', new_value: 'PAUSED', source: 'AMAZON_HISTORY'}], adgroups: []};
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'},matchMedia:()=>({matches:false})},localStorage:{getItem:()=>null},document:{addEventListener(){}},fetch:async()=>({json:async()=>fixture}),Intl,URLSearchParams,URL,console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'),ctx);
+  vm.runInContext(readFileSync(require.resolve('../app/static/app.js'),'utf8'),ctx);
+  const rows = await ctx.window.LocalAPI.handle('/api/changes?start=2026-01-01&end=2026-01-03');
+  assert.equal(rows[0].effect, null);
+});

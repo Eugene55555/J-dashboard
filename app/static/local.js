@@ -272,6 +272,81 @@ window.LocalAPI = (() => {
       royalty_units_priced: priced, royalty_units_unknown: unknown };
   }
 
+  function round2(value) { return Math.round(value * 100) / 100; }
+
+  // Настройки и цели из листа: удержание с роялти и пороги ACOS/ROAS/прибыли.
+  function kdpSettings() {
+    const raw = (DATA.kdp && DATA.kdp.settings) || {};
+    const withholding = typeof raw.withholding_pct === 'number' && Number.isFinite(raw.withholding_pct)
+      ? raw.withholding_pct : 0;
+    const targets = (Array.isArray(raw.targets) ? raw.targets : [])
+      .filter((t) => t && typeof t.value === 'number' && Number.isFinite(t.value));
+    return { withholding_pct: withholding, targets };
+  }
+
+  function netRoyalty(value, withholdingPct) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    return round2(value * (1 - withholdingPct / 100));
+  }
+
+  function targetValue(targets, metric, keys) {
+    for (const key of keys) {
+      const hit = targets.find((t) => t.metric === metric && String(t.scope) === String(key));
+      if (hit) return hit.value;
+    }
+    return null;
+  }
+
+  // Светофор: ok — в цели, warn — в пределах 10% от порога, bad — хуже порога.
+  function targetStatus(measured, targets, keys) {
+    const acos = targetValue(targets, 'target_acos', keys);
+    const roas = targetValue(targets, 'target_roas_royalty', keys);
+    const profit = targetValue(targets, 'min_profit', keys);
+    if (acos == null && roas == null && profit == null) return null;
+    const acosValue = (measured || {}).acos_value, roasValue = (measured || {}).roas_value,
+      profitValue = (measured || {}).profit_value;
+    let bad = false, warn = false, checked = 0;
+    if (acos != null && acosValue != null) {
+      checked += 1;
+      if (acosValue > acos) bad = true; else if (acosValue > acos * 0.9) warn = true;
+    }
+    if (roas != null && roasValue != null) {
+      checked += 1;
+      if (roasValue < roas) bad = true; else if (roasValue < roas * 1.1) warn = true;
+    }
+    if (profit != null && profitValue != null) {
+      checked += 1;
+      if (profitValue < profit) bad = true; else if (profitValue < profit * 1.1) warn = true;
+    }
+    if (!checked) return null;
+    return bad ? 'bad' : warn ? 'warn' : 'ok';
+  }
+
+  // Расход по товарным строкам: у каждой строки своя доля расхода.
+  function adsSpendFromProductRows(list) {
+    let total = 0, seen = false;
+    for (const r of list) {
+      const spend = r[8];
+      if (typeof spend !== 'number' || !Number.isFinite(spend)) continue;
+      seen = true;
+      total += spend;
+    }
+    return seen ? total : null;
+  }
+
+  // Прибыль по рекламе: роялти после удержания минус расход, плюс POAS и светофор цели.
+  function withAdProfit(row, settings, keys) {
+    const conf = settings || kdpSettings();
+    const spend = typeof row.spend === 'number' && Number.isFinite(row.spend) ? row.spend : null;
+    const gross = typeof row.royalty === 'number' && Number.isFinite(row.royalty) ? row.royalty : null;
+    const afterTax = netRoyalty(gross, conf.withholding_pct);
+    const profit = afterTax != null && spend != null ? round2(afterTax - spend) : null;
+    const poas = afterTax != null && spend > 0 ? Math.round(afterTax / spend * 10000) / 10000 : null;
+    const acosValue = row.sales > 0 && spend != null ? spend / row.sales * 100 : null;
+    const status = targetStatus({ acos_value: acosValue, roas_value: poas, profit_value: profit }, conf.targets, keys);
+    return { royalty_after_tax: afterTax, profit, poas, target_status: status };
+  }
+
   function kdpAnalytics(params) {
     if (!DATA.kdp || !Array.isArray(DATA.kdp.days)) return { available: false };
     if (params.has('campaigns') || params.get('status')) return { available: true, filtered: true };
@@ -335,7 +410,12 @@ window.LocalAPI = (() => {
       const est = units.sum != null && rate != null ? units.sum * rate : null;
       const adsUnits = ad ? ad.royalty_units : null;
       const adsRoyalty = ad ? ad.royalty : null;
+      const settings = kdpSettings();
+      const adsSpend = adsSpendFromProductRows(productByAsin.get(book.asin) || []);
+      const bookProfit = withAdProfit({ royalty: est, spend: adsSpend, sales: adsRoyalty }, settings, [book.asin, 'ALL']);
       return { ...book, units, royalty_estimate: est,
+        royalty_after_tax: netRoyalty(est, settings.withholding_pct), ads_spend: adsSpend,
+        profit: bookProfit.profit, poas: bookProfit.poas, target_status: bookProfit.target_status,
         ads_units: adsUnits, ads_royalty: adsRoyalty,
         organic_units: units.covered === days && units.sum != null && adsUnits != null ? units.sum - adsUnits : null,
         organic_royalty: est != null && adsRoyalty != null ? est - adsRoyalty : null };
@@ -362,10 +442,16 @@ window.LocalAPI = (() => {
       const adRoyalty = royaltyFromProductRows(productByDate.get(row.date) || []);
       const adsRoyaltyDay = adsByDate.has(row.date) && adRoyalty && !adRoyalty.royalty_units_unknown
         ? adRoyalty.total : null;
+      const royaltyDay = typeof row.total_royalty === 'number' ? row.total_royalty : null;
+      const spendDay = a && a.spendOK ? a.spend : null;
+      const royaltyDayAfterTax = netRoyalty(royaltyDay, kdpSettings().withholding_pct);
       return {
         date: row.date, units,
+        basis: row.basis || null,
+        profit: royaltyDayAfterTax != null && spendDay != null ? round2(royaltyDayAfterTax - spendDay) : null,
         revenue: typeof row.total_revenue === 'number' ? row.total_revenue : null,
-        royalty: typeof row.total_royalty === 'number' ? row.total_royalty : null,
+        royalty: royaltyDay,
+        royalty_after_tax: royaltyDayAfterTax,
         ads_spend: a && a.spendOK ? a.spend : null,
         ads_units: a && a.unitsOK ? a.units : null,
         ads_royalty: adsRoyaltyDay,
@@ -387,8 +473,20 @@ window.LocalAPI = (() => {
       ? { sum: adRoyaltyByDay.reduce((a, b) => a + b, 0), covered: adRoyaltyByDay.length } : { sum: null, covered: 0 };
     const organicRoyalty = total_royalty.sum != null && adsRoyalty.sum != null
       ? total_royalty.sum - adsRoyalty.sum : null;
+    const settings = kdpSettings();
+    const moneyOK = currencyOK && coverageOK && ads.covered === days && ads.spend != null;
+    const royaltyTotalOK = moneyOK && total_royalty.covered === days && total_royalty.sum != null;
+    const royaltyAfterTaxTotal = royaltyTotalOK ? netRoyalty(total_royalty.sum, settings.withholding_pct) : null;
+    const profitTotal = royaltyAfterTaxTotal != null ? round2(royaltyAfterTaxTotal - ads.spend) : null;
+    const poasTotal = royaltyAfterTaxTotal != null && ads.spend > 0 ? Math.round(royaltyAfterTaxTotal / ads.spend * 10000) / 10000 : null;
+    const acosRetail = moneyOK && ads.sales > 0 ? ads.spend / ads.sales * 100 : null;
+    const overviewStatus = targetStatus({ acos_value: acosRetail, roas_value: poasTotal, profit_value: profitTotal },
+      settings.targets, ['ALL']);
     return {
       available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency,
+      settings, royalty_after_tax: royaltyAfterTaxTotal, profit: profitTotal, poas: poasTotal,
+      acos_retail: acosRetail, target_status: overviewStatus,
+      breakeven_acos: royaltyTotalOK && total_revenue.sum > 0 ? royaltyAfterTaxTotal / total_revenue.sum * 100 : null,
       money_basis: DATA.kdp.money_basis === 'estimate_current_prices' ? 'estimate_current_prices' : 'actual', books, daily, ads_daily: adsDaily,
       days_with_data: selected.length,
       ads_royalty: adsRoyalty,
@@ -464,7 +562,8 @@ window.LocalAPI = (() => {
         ...sum(list, factCampaignRow),
         ...(royaltyFromProductRows(productByCampaign.get(id) || []) || {}),
       });
-    }).sort((a, b) => b.spend - a.spend);
+    }).map((c) => ({ ...c, ...withAdProfit(c, kdpSettings(), [c.campaign_id, 'ALL']) }))
+      .sort((a, b) => b.spend - a.spend);
 
     return {
       period: { start, end, days: length, previous: { start: prevStart, end: prevEnd } },
@@ -513,8 +612,11 @@ window.LocalAPI = (() => {
     });
     return DATA.campaigns
       .filter((c) => !picked || picked.has(c.campaign_id))
-      .map((c) => ratios({ ...c, ...sum(totals.get(c.campaign_id) || [], factCampaignRow),
-        ...(royaltyFromProductRows(byProduct.get(c.campaign_id) || []) || {}) }))
+      .map((c) => {
+        const row = ratios({ ...c, ...sum(totals.get(c.campaign_id) || [], factCampaignRow),
+          ...(royaltyFromProductRows(byProduct.get(c.campaign_id) || []) || {}) });
+        return { ...row, ...withAdProfit(row, kdpSettings(), [c.campaign_id, 'ALL']) };
+      })
       .sort((a, b) => (b.spend || 0) - (a.spend || 0));
   }
 
@@ -701,12 +803,15 @@ window.LocalAPI = (() => {
     return [...grouped.entries()].map(([, list]) => {
       const first = list[0];
       const meta = campaignMap().get(first[1]) || {};
-      return ratios({
+      const royalty = royaltyFromProductRows(list) || {};
+      const row = ratios({
         campaign_id: first[1], campaign_name: meta.name || first[1],
         ad_group_id: first[2], ad_id: first[3], asin: first[4], marketplace: first[5],
         ...sum(list, (r) => ({ impressions: r[6], clicks: r[7], spend: r[8], orders: r[9], sales: r[10], units: r[11] })),
-        ...(royaltyFromProductRows(list) || {}),
+        ...royalty,
+        ads_spend: adsSpendFromProductRows(list),
       });
+      return { ...row, ...withAdProfit({ ...row, royalty: royalty.royalty }, kdpSettings(), [first[4], 'ALL']) };
     }).sort((a, b) => b.spend - a.spend);
   }
 
@@ -721,7 +826,55 @@ window.LocalAPI = (() => {
     created: ['CREATED'],
   };
 
+  // Эффект изменения: метрики кампании до и после даты правки.
+  // Окна по 7 дней; если с одной стороны меньше 3 дней с данными — эффект не считаем.
+  function changeEffectIndex() {
+    const spend = new Map(), sales = new Map(), royalty = new Map(), orders = new Map();
+    const bump = (map, key, value) => map.set(key, (map.get(key) || 0) + value);
+    DATA.facts.campaign_day.forEach((r) => {
+      const key = r[1] + '|' + r[0];
+      bump(spend, key, typeof r[4] === 'number' ? r[4] : 0);
+      bump(sales, key, typeof r[6] === 'number' ? r[6] : 0);
+      bump(orders, key, typeof r[5] === 'number' ? r[5] : 0);
+    });
+    const rates = royaltyRates();
+    (DATA.facts.product_day || []).forEach((r) => {
+      const rate = rates.get(r[4]);
+      const units = r[11];
+      if (typeof rate !== 'number' || typeof units !== 'number') return;
+      bump(royalty, r[1] + '|' + r[0], rate * units);
+    });
+    return { spend, sales, royalty, orders };
+  }
+
+  function changeEffect(index, campaignId, date) {
+    if (!campaignId || !date) return null;
+    const total = (map, from, to) => {
+      let sum = 0, days = 0;
+      for (let d = from; d <= to; d = addDays(d, 1)) {
+        const key = campaignId + '|' + d;
+        if (map.has(key)) { sum += map.get(key); days += 1; }
+      }
+      return { sum, days };
+    };
+    const before = addDays(date, -1), after = addDays(date, 6);
+    const from = addDays(date, -7);
+    const b = { spend: total(index.spend, from, before), sales: total(index.sales, from, before),
+      royalty: total(index.royalty, from, before) };
+    const a = { spend: total(index.spend, date, after), sales: total(index.sales, date, after),
+      royalty: total(index.royalty, date, after) };
+    if (b.spend.days < 3 || a.spend.days < 3) return null;
+    const pack = (side) => ({
+      days: side.spend.days, spend: round2(side.spend.sum), sales: round2(side.sales.sum),
+      royalty: side.royalty.days ? round2(side.royalty.sum) : null,
+      acos: side.sales.sum > 0 ? side.spend.sum / side.sales.sum * 100 : null,
+      roas_royalty: side.royalty.days && side.spend.sum > 0 ? side.royalty.sum / side.spend.sum : null,
+    });
+    return { before: pack(b), after: pack(a) };
+  }
+
   function changesView(params) {
+    const effectIndex = changeEffectIndex();
     const { start, end } = windowOf(params, 90);
     const picked = pickedCampaigns(params);
     const q = (params.get('q') || '').toLowerCase();
@@ -737,6 +890,7 @@ window.LocalAPI = (() => {
       .map((c) => {
         const group = adGroupMap().get(c.ad_group_id) || {};
         return { ...c,
+          effect: changeEffect(effectIndex, c.campaign_id, c.change_date),
           campaign_name: c.campaign_name || (campaignMap().get(c.campaign_id) || {}).name || c.campaign_id,
           ad_group_name: c.ad_group_name || group.name || '' };
       })
