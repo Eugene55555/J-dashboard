@@ -293,11 +293,35 @@ window.LocalAPI = (() => {
     const books = bookCatalog.map((book) => {
       const values = selected.map((row) => row.units_by_asin && row.units_by_asin[book.asin])
         .filter((v) => typeof v === 'number' && Number.isFinite(v));
-      return { ...book, units: { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days } };
+      const units = { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days };
+      const rate = typeof book.royalty_per_unit === 'number' && Number.isFinite(book.royalty_per_unit) ? book.royalty_per_unit : null;
+      return { ...book, units, royalty_estimate: units.sum != null && rate != null ? units.sum * rate : null };
     });
+    // Per-day picture for the dedicated KDP view; ads figures stay next to KDP ones
+    // so a day never mixes sources silently.
+    const adsByDate = new Map();
+    rows.forEach((r) => {
+      const acc = adsByDate.get(r[0]) || { spend: 0, units: 0, spendOK: true, unitsOK: true };
+      if (typeof r[4] === 'number' && Number.isFinite(r[4])) acc.spend += r[4]; else acc.spendOK = false;
+      if (typeof r[7] === 'number' && Number.isFinite(r[7])) acc.units += r[7]; else acc.unitsOK = false;
+      adsByDate.set(r[0], acc);
+    });
+    const daily = selected.map((row) => {
+      const a = adsByDate.get(row.date);
+      const units = Number.isSafeInteger(row.total_units) ? row.total_units : null;
+      return {
+        date: row.date, units,
+        revenue: typeof row.total_revenue === 'number' ? row.total_revenue : null,
+        royalty: typeof row.total_royalty === 'number' ? row.total_royalty : null,
+        ads_spend: a && a.spendOK ? a.spend : null,
+        ads_units: a && a.unitsOK ? a.units : null,
+        organic: units != null && a && a.unitsOK ? units - a.units : null,
+      };
+    }).sort((x, y) => (x.date < y.date ? 1 : -1));
     return {
       available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency,
-      money_basis: DATA.kdp.money_basis === 'estimate_current_prices' ? 'estimate_current_prices' : 'actual', books,
+      money_basis: DATA.kdp.money_basis === 'estimate_current_prices' ? 'estimate_current_prices' : 'actual', books, daily,
+      days_with_data: selected.length,
       total_units, total_revenue, total_royalty, estimated_royalty, other_units, ads,
       tacos: currencyOK && coverageOK && completeMetric(4) && total_revenue.covered === days && total_revenue.sum > 0
         ? ads.spend / total_revenue.sum * 100 : null,
