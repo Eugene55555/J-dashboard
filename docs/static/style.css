@@ -608,3 +608,14 @@ body.locked .shell { visibility:hidden; }
   .data-kpis .kpi {min-width:0;}
 }
 @media (prefers-reduced-motion: reduce) { .skeleton { animation:none; } }
+
+.chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 650; border: 1px solid var(--line-soft); }
+.chip-ok { color: #8ff0c8; border-color: rgba(52, 211, 153, .35); background: rgba(52, 211, 153, .10); }
+.chip-warn { color: #ffd48a; border-color: rgba(251, 191, 36, .35); background: rgba(251, 191, 36, .10); }
+.chip-bad { color: #ffb1b1; border-color: rgba(248, 113, 113, .35); background: rgba(248, 113, 113, .10); }
+.muted-note { color: var(--dim); font-size: 12px; }
+.effect { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 10px; background: rgba(255, 255, 255, .02); }
+.effect-title { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--dim); margin-bottom: 4px; }
+.effect-row { font-size: 12px; display: flex; gap: 6px; align-items: baseline; }
+.effect .val.up { color: var(--good); } .effect .val.down { color: var(--bad); }
+.kdp-rules { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
