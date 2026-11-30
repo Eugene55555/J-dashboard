@@ -32,7 +32,7 @@ class KdpImportTest(unittest.TestCase):
         headers = {'input': ['Date', 'Orders', 'C', 'D', 'Revenue', 'Royalty', 'Other'],
                    'catalog': ['ASIN', 'Author', 'Title', 'Pages', 'Price', 'Royalty', 'Observed', 'Link'], 'asins': asins[:]}
         catalog = [headers['catalog']] + [[a, 'Author', 'Book (Paperback)', 100, 9.99, '', 46000] for a in asins]
-        day = [46000, 0, '', '', '', 0] + [0] + [''] * 21 + ['']
+        day = [46000, 0, '', '', '', 0] + [0] * 22 + ['']
         result = parse_sheet([headers['input'][:6] + asins + [headers['input'][6]], day], catalog, headers)
         self.assertEqual(result['days'][0]['date'], '2025-12-09')
         self.assertEqual(result['days'][0]['total_units'], 0)
@@ -40,7 +40,7 @@ class KdpImportTest(unittest.TestCase):
         self.assertEqual(result['days'][0]['total_revenue'], 0)
         self.assertEqual(result['days'][0]['total_royalty'], 0)
         self.assertEqual(result['days'][0]['basis'], 'breakdown')
-        self.assertEqual(result['days'][0]['units_by_asin'], {asins[0]: 0})
+        self.assertEqual(result['days'][0]['units_by_asin'], {a: 0 for a in asins})
         self.assertEqual(result['catalog'][0]['format'], 'Paperback')
         self.assertIsNone(result['catalog'][0]['royalty_per_unit'])
 
@@ -68,7 +68,7 @@ class KdpImportTest(unittest.TestCase):
         headers = {'input': ['Date', 'Orders', 'C', 'D', 'Revenue', 'Royalty', 'Other'],
                    'catalog': ['ASIN', 'Author', 'Title', 'Pages', 'Price', 'Royalty', 'Observed', 'Link'], 'asins': asins[:]}
         input_rows = [headers['input'][:6] + asins + [headers['input'][6]],
-                      [46000, 1, '', '', '', '', 0]]
+                      [46000, 1, '', '', '', '', *([1] + [0] * 21), 0]]
         catalog = [headers['catalog']] + [[a, 'A', 'Book', 100] for a in asins]
         class Values:
             def batchGet(self, **kwargs):

@@ -425,16 +425,19 @@ test('прибыль считается после удержания и све�
   assert.equal(r.target_status, 'bad');
 });
 
-test('без удержания прибыль равна роялти минус расход', async () => {
+test('без заданного удержания прибыль равна роялти минус расход', async () => {
   const r = await client(ratesKdp, ads, coverageFor(ads), 'USD', productDay)('start=2026-01-01&end=2026-01-02');
-  assert.equal(r.settings.withholding_pct, 0);
+  assert.equal(r.settings.withholding_pct, null);
   assert.equal(r.profit, -7);
+  assert.equal(r.profit_before_withholding, -7);
+  assert.equal(r.withholding_amount, null);
+  assert.equal(r.cash_after_withholding, null);
 });
 
 test('обзор показывает прибыль, POAS и точку безубыточности, когда есть цели', async () => {
   const ctx = uiCtx(dataFor(taxedKdp, productDay));
   const html = await vm.runInContext('views.overview()',ctx);
-  assert.match(html, /Прибыль · оценка/);
+  assert.match(html, /Прибыль после рекламы/);
   assert.match(html, /POAS роялти/);
   assert.match(html, /Точка безубыточности/);
   assert.match(html, /вне цели/);

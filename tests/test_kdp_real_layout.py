@@ -14,14 +14,14 @@ HEADERS = {'input': ['Дата', 'Всего', 'По книгам', 'Прове�
 def sample():
     head = HEADERS['input'][:6] + [f'{a}\nНазвание книги\n120 стр. · Paperback' for a in ASINS] + [HEADERS['input'][6]]
     cat = [HEADERS['catalog']] + [[a, 'Автор', 'Book — Paperback', '120', 9.99, '', '2026-11-29T19:02:29+00:00', 'https://www.amazon.com/dp/' + a] for a in ASINS]
-    return [head, [46000, 1, '', '', 12.34, 4.32, 1]], cat
+    return [head, [46000, 1, '', '', 12.34, 4.32] + [1] + [0] * 21 + [0]], cat
 
 
 class RealLayoutTest(unittest.TestCase):
     def test_parses_multiline_asin_header_text_pages_and_utc_timestamp(self):
         rows, catalog = sample()
         result = parse_sheet(rows, catalog, HEADERS)
-        self.assertEqual(result['days'][0]['units_by_asin'], {ASINS[0]: 1})
+        self.assertEqual(result['days'][0]['units_by_asin'], {ASINS[0]: 1, **{a: 0 for a in ASINS[1:]}})
         # разбивка полная → деньги считаются по цене книги, значение из E сохраняется отдельно
         self.assertEqual(result['days'][0]['total_revenue'], 9.99)
         self.assertEqual(result['days'][0]['revenue_sheet'], 12.34)

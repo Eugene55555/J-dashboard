@@ -156,7 +156,7 @@ def parse_history(rows, catalog_asins):
 
 def parse_settings(rows):
     """Настройки и цели: параметр / ключ (ALL, ID кампании или ASIN) / значение."""
-    settings = {'withholding_pct': 0.0, 'targets': []}
+    settings = {'withholding_pct': None, 'targets': []}
     if not rows:
         return settings
     if [str(_cell(rows[0], i) or '').strip() for i in range(4)] != SETTINGS_HEADER:
@@ -194,6 +194,45 @@ def _effective(history, asin, kind, day, fallback):
     return value
 
 
+def _baseline_value(baseline, asin, kind):
+    entry = (baseline or {}).get(asin) or {}
+    return entry.get('price' if kind == KIND_PRICE else 'royalty')
+
+
+def _day_money(sheet_value, formula_cell, complete, units, history, baseline, kind, day,
+               estimate_column):
+    """Money for one metric. A partial breakdown is never promoted to a full total.
+
+    * a hand-entered cell is a fact for this metric (manual), even when counts are partial;
+    * a formula over the ASIN columns (SUMPRODUCT-style) cannot cover other books or
+      blank cells, so an incomplete breakdown leaves the metric unknown;
+    * a reference formula (e.g. to the daily report) may already be a full total;
+    * a value without a formula in an explicit “estimate” column is only a full
+      estimate when the breakdown is complete.
+    """
+    formula = '' if _blank(formula_cell) else str(formula_cell)
+    is_formula = formula.startswith('=')
+    if formula and not is_formula and sheet_value is not None:
+        return sheet_value, 'manual'
+    if not complete:
+        if is_formula:
+            if 'SUMPRODUCT' in formula.upper():
+                return None, 'unknown'
+            return (sheet_value, 'sheet') if sheet_value is not None else (None, 'unknown')
+        if estimate_column:
+            return None, 'unknown'
+        return (sheet_value, 'sheet') if sheet_value is not None else (None, 'unknown')
+    amount = 0
+    for asin, count in units.items():
+        if count == 0:
+            continue
+        rate = _effective(history, asin, kind, day, _baseline_value(baseline, asin, kind))
+        if rate is None:
+            return None, 'unknown'
+        amount += count * rate
+    return round(amount, 2), 'breakdown'
+
+
 def _text(value, label, *, required=False):
     if _blank(value) and not required:
         return None
@@ -202,7 +241,8 @@ def _text(value, label, *, required=False):
     return value
 
 
-def parse_sheet(input_rows, catalog_rows, headers, history_rows=None, settings_rows=None, formula_rows=None):
+def parse_sheet(input_rows, catalog_rows, headers, history_rows=None, settings_rows=None, formula_rows=None,
+                baseline=None):
     """Convert unformatted value grids; reject ambiguous or structurally changed sheets."""
     if (not isinstance(headers, dict) or set(headers) != {'input', 'catalog', 'asins'}
             or not isinstance(headers['input'], list) or len(headers['input']) != 7
@@ -249,6 +289,14 @@ def parse_sheet(input_rows, catalog_rows, headers, history_rows=None, settings_r
     if not set(asins).issubset(catalog_asins):
         raise ValueError('input ASIN missing from catalog')
     history = parse_history(history_rows or [], catalog_asins)
+    estimate_columns = ['оценка' in headers['input'][i].lower() for i in (4, 5)]
+    if baseline is None:
+        baseline = {a: {'price': c['price'], 'royalty': c['royalty']} for a, c in catalog_by_asin.items()}
+    else:
+        known = set(baseline)
+        for a, c in catalog_by_asin.items():
+            if a not in known:
+                baseline[a] = {'price': c['price'], 'royalty': c['royalty']}
     days, seen_dates = [], set()
     for row_no, row in enumerate(input_rows[1:], 2):
         values = [_cell(row, i) for i in [1, 4, 5, *range(6, other + 1)]]
@@ -259,50 +307,41 @@ def parse_sheet(input_rows, catalog_rows, headers, history_rows=None, settings_r
             raise ValueError(f'input row {row_no}: missing or duplicate date')
         seen_dates.add(day)
         units = {}
+        all_filled = True
         for i, asin in enumerate(asins, 6):
             value = _number(_cell(row, i), f'input row {row_no} ASIN', integer=True)
-            if value is not None:
+            if value is None:
+                all_filled = False
+            else:
                 units[asin] = value
         total_units = _number(_cell(row, 1), f'input row {row_no} orders', integer=True)
         other_units = _number(_cell(row, other), f'input row {row_no} other', integer=True)
         sheet_revenue = _money(_cell(row, 4), f'input row {row_no} revenue')
         sheet_royalty = _money(_cell(row, 5), f'input row {row_no} royalty')
+        # A blank count is not zero: without every ASIN entered, the SUM total and
+        # the breakdown cannot be independently reconciled.
+        if not all_filled:
+            total_units = None
         complete = (total_units is not None and not other_units
                     and sum(units.values()) == total_units)
         frow = formula_rows[row_no - 1] if formula_rows and row_no - 1 < len(formula_rows) else []
-        manual_revenue = not _blank(_cell(frow, 4)) and not str(_cell(frow, 4)).startswith('=')
-        manual_royalty = not _blank(_cell(frow, 5)) and not str(_cell(frow, 5)).startswith('=')
-        if manual_revenue or manual_royalty:
-            revenue = sheet_revenue if manual_revenue else None
-            royalty = sheet_royalty if manual_royalty else None
-            if complete:
-                calc_rev = sum(n * _effective(history, a, KIND_PRICE, day, (catalog_by_asin.get(a) or {}).get('price') or 0)
-                               for a, n in units.items())
-                calc_roy = sum(n * _effective(history, a, KIND_ROYALTY, day, (catalog_by_asin.get(a) or {}).get('royalty') or 0)
-                               for a, n in units.items())
-                revenue = revenue if manual_revenue else round(calc_rev, 2)
-                royalty = royalty if manual_royalty else round(calc_roy, 2)
-            basis = 'manual'
-        elif complete:
-            revenue = sum(n * _effective(history, a, KIND_PRICE, day, (catalog_by_asin.get(a) or {}).get('price') or 0)
-                          for a, n in units.items())
-            royalty = sum(n * _effective(history, a, KIND_ROYALTY, day, (catalog_by_asin.get(a) or {}).get('royalty') or 0)
-                          for a, n in units.items())
-            basis = 'breakdown'
-            revenue, royalty = round(revenue, 2), round(royalty, 2)
-        else:
-            revenue, royalty = sheet_revenue, sheet_royalty
-            basis = 'sheet'
+        revenue, rev_basis = _day_money(sheet_revenue, _cell(frow, 4), complete, units, history,
+                                        baseline, KIND_PRICE, day, estimate_columns[0])
+        royalty, roy_basis = _day_money(sheet_royalty, _cell(frow, 5), complete, units, history,
+                                        baseline, KIND_ROYALTY, day, estimate_columns[1])
+        # Legacy single-row tag; only per-field tags describe mixed-source rows.
+        basis = 'manual' if 'manual' in (rev_basis, roy_basis) else 'breakdown' if complete else 'sheet'
         days.append({'date': day, 'total_units': total_units,
                      'total_revenue': revenue, 'total_royalty': royalty,
                      'revenue_sheet': sheet_revenue, 'royalty_sheet': sheet_royalty,
-                     'basis': basis,
+                     'basis': basis, 'revenue_basis': rev_basis, 'royalty_basis': roy_basis,
+                     'breakdown_complete': complete,
                      'other_units': other_units,
                      'units_by_asin': units})
-    money_basis = 'estimate_current_prices' if all(
-        'оценка' in headers['input'][i].lower() for i in (4, 5)) else 'actual'
+    money_basis = 'estimate_current_prices' if all(estimate_columns) else 'actual'
     return {'updated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'currency': 'USD',
             'money_basis': money_basis, 'catalog': catalog,
+            'baseline_rates': baseline,
             'history': history, 'settings': parse_settings(settings_rows or []),
             'days': sorted(days, key=lambda d: d['date'])}
 
@@ -311,25 +350,40 @@ def import_snapshot(service, sheet_id, headers, output):
     """Read both tabs, validate completely, then replace the private snapshot atomically."""
     titles = [x['properties']['title'] for x in
               service.spreadsheets().get(spreadsheetId=sheet_id, fields='sheets.properties.title').execute()['sheets']]
-    wanted = [f"'Ввод KDP'!A4:{_col_letters(6 + len(headers['asins']))}", "'Справочник книг'!A:H"]
+    wanted = {'input': f"'Ввод KDP'!A4:{_col_letters(6 + len(headers['asins']))}",
+              'catalog': "'Справочник книг'!A:H"}
     if 'История цен и ставок' in titles:
-        wanted.append("'История цен и ставок'!A:F")
+        wanted['history'] = "'История цен и ставок'!A:F"
     if 'Настройки и цели' in titles:
-        wanted.append("'Настройки и цели'!A:D")
+        wanted['settings'] = "'Настройки и цели'!A:D"
     formula_rows = service.spreadsheets().values().batchGet(
         spreadsheetId=sheet_id, ranges=["'Ввод KDP'!A4:F"],
         valueRenderOption='FORMULA').execute()['valueRanges'][0].get('values', [])
     response = service.spreadsheets().values().batchGet(
-        spreadsheetId=sheet_id, ranges=wanted,
+        spreadsheetId=sheet_id, ranges=list(wanted.values()),
         valueRenderOption='UNFORMATTED_VALUE', dateTimeRenderOption='SERIAL_NUMBER').execute()
     ranges = response.get('valueRanges', [])
     if len(ranges) != len(wanted):
         raise ValueError('incomplete Sheets response')
-    history_rows = ranges[2].get('values', []) if len(wanted) > 2 else None
-    settings_rows = ranges[-1].get('values', []) if len(wanted) > 3 else None
-    snapshot = parse_sheet(ranges[0].get('values', []), ranges[1].get('values', []), headers,
-                           history_rows, settings_rows, formula_rows)
+    grids = {key: grid.get('values', []) for key, grid in zip(wanted, ranges)}
     output = Path(output)
+    # Keep the first observed catalog rates as the historical baseline. A later
+    # catalog edit must not silently re-price past days that have no dated history.
+    baseline = None
+    if output.is_file() and not output.is_symlink():
+        try:
+            previous = json.loads(output.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            previous = None
+        if isinstance(previous, dict):
+            baseline = previous.get('baseline_rates')
+            if not isinstance(baseline, dict):
+                baseline = {book['asin']: {'price': book.get('current_price'),
+                                           'royalty': book.get('royalty_per_unit')}
+                            for book in previous.get('catalog', [])
+                            if isinstance(book, dict) and book.get('asin')}
+    snapshot = parse_sheet(grids['input'], grids['catalog'], headers,
+                           grids.get('history'), grids.get('settings'), formula_rows, baseline)
     output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if output.parent.is_symlink():
         raise ValueError('snapshot directory must not be a symlink')

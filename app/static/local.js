@@ -245,40 +245,73 @@ window.LocalAPI = (() => {
     return { impressions: r[2], clicks: r[3], spend: r[4], orders: r[5], sales: r[6], units: r[7] };
   }
 
-  // Роялти по рекламе — оценка: атрибутированные рекламе экземпляры × ставка
-  // из справочника KDP. Атрибуция рекламная, поэтому это не фактические роялти KDP.
-  function royaltyRates() {
+  // The displayed catalog can already contain a later price. Only legacy snapshots
+  // without a baseline use that catalog as their fallback estimate.
+  let rateIndex = null;
+  function datedRates() {
+    if (rateIndex) return rateIndex;
+    const kdp = DATA.kdp || {}, catalog = kdp.catalog || [];
+    const baseline = kdp.baseline_rates == null
+      ? new Map(catalog.map(b => [b.asin, {price:b.current_price, royalty:b.royalty_per_unit}]))
+      : new Map(Object.entries(kdp.baseline_rates));
+    const history = new Map();
+    const valid = v => Number.isFinite(v) && v >= 0;
+    let hasRoyalty = [...baseline.values()].some(b => b && valid(b.royalty));
+    for (const event of kdp.history || []) {
+      const kind = event.kind === 'роялти' ? 'royalty' : event.kind === 'цена' ? 'price' : null;
+      if (!kind || !event.effective_from) continue;
+      const key = event.asin + '|' + kind;
+      if (!history.has(key)) history.set(key, []);
+      history.get(key).push(event);
+      if (kind === 'royalty' && valid(event.value)) hasRoyalty = true;
+    }
+    for (const events of history.values()) events.sort((a,b) => b.effective_from.localeCompare(a.effective_from));
+    const at = (asin, kind, date) => {
+      const event = history.get(asin + '|' + kind)?.find(e => e.effective_from <= date);
+      const value = event ? event.value : baseline.get(asin)?.[kind];
+      return valid(value) ? value : null;
+    };
+    rateIndex = {at, hasRoyalty};
+    return rateIndex;
+  }
+
+  function royaltyRates(date = DATA.meta.date_max) {
     const map = new Map();
-    (DATA.kdp && Array.isArray(DATA.kdp.catalog) ? DATA.kdp.catalog : []).forEach((b) => {
-      if (typeof b.royalty_per_unit === 'number' && Number.isFinite(b.royalty_per_unit)) map.set(b.asin, b.royalty_per_unit);
-    });
+    for (const b of DATA.kdp?.catalog || []) {
+      const rate = datedRates().at(b.asin, 'royalty', date);
+      if (rate != null) map.set(b.asin, rate);
+    }
     return map;
   }
 
+  const isUnits = n => Number.isSafeInteger(n) && n >= 0;
+  // Row-level contract (also used by the journal): total excludes no rows or
+  // units. The caller must additionally validate dates, coverage and scope.
   function royaltyFromProductRows(list) {
-    const rates = royaltyRates();
-    if (!rates.size) return null;
-    let units = 0, priced = 0, unknown = 0, total = 0;
-    for (const r of list) {
-      const u = r[11];
-      if (typeof u !== 'number' || !Number.isFinite(u)) continue;
+    const rates = datedRates();
+    if (list.length && !rates.hasRoyalty) return null;  // no rate is known at all
+    let units = 0, unknown = 0, value = 0;
+    const counted = list.length > 0 && list.every(r => isUnits(r[11]));
+    if (counted) for (const r of list) {
+      const u = r[11], rate = rates.at(r[4], 'royalty', r[0]);
       units += u;
-      const rate = rates.get(r[4]);
-      if (rate == null) { if (u) unknown += u; continue; }
-      priced += u;
-      total += u * rate;
+      if (rate == null) unknown += u;
+      else value += u * rate;
     }
-    return { royalty: priced > 0 ? total : null, total, royalty_units: units,
-      royalty_units_priced: priced, royalty_units_unknown: unknown };
+    const total = counted && unknown === 0 ? value : null;
+    return { total, royalty:total, royalty_units:counted ? units : null,
+      royalty_units_priced:counted ? units - unknown : null, royalty_units_unknown:counted ? unknown : null };
   }
 
   function round2(value) { return Math.round(value * 100) / 100; }
 
   // Настройки и цели из листа: удержание с роялти и пороги ACOS/ROAS/прибыли.
+  // Отсутствующая ставка удержания — неизвестна (null), а не ноль: ноль означает
+  // явно введённое «удержания нет», а не подтверждённую налоговую ставку.
   function kdpSettings() {
     const raw = (DATA.kdp && DATA.kdp.settings) || {};
     const withholding = typeof raw.withholding_pct === 'number' && Number.isFinite(raw.withholding_pct)
-      ? raw.withholding_pct : 0;
+      ? raw.withholding_pct : null;
     const targets = (Array.isArray(raw.targets) ? raw.targets : [])
       .filter((t) => t && typeof t.value === 'number' && Number.isFinite(t.value));
     return { withholding_pct: withholding, targets };
@@ -286,6 +319,7 @@ window.LocalAPI = (() => {
 
   function netRoyalty(value, withholdingPct) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    if (typeof withholdingPct !== 'number' || !Number.isFinite(withholdingPct)) return round2(value);
     return round2(value * (1 - withholdingPct / 100));
   }
 
@@ -297,7 +331,9 @@ window.LocalAPI = (() => {
     return null;
   }
 
-  // Светофор: ok — в цели, warn — в пределах 10% от порога, bad — хуже порога.
+  // Светофор: ok — в цели, warn — в пределах 10% от порога, bad — хуже порога,
+  // insufficient — цель задана, но показатель за период не измерен. Нельзя
+  // показывать зелёный свет по одной цели, если вторая осталась без данных.
   function targetStatus(measured, targets, keys) {
     const acos = targetValue(targets, 'target_acos', keys);
     const roas = targetValue(targets, 'target_roas_royalty', keys);
@@ -305,21 +341,32 @@ window.LocalAPI = (() => {
     if (acos == null && roas == null && profit == null) return null;
     const acosValue = (measured || {}).acos_value, roasValue = (measured || {}).roas_value,
       profitValue = (measured || {}).profit_value;
-    let bad = false, warn = false, checked = 0;
-    if (acos != null && acosValue != null) {
-      checked += 1;
-      if (acosValue > acos) bad = true; else if (acosValue > acos * 0.9) warn = true;
+    let bad = false, warn = false, checked = 0, missing = 0;
+    if (acos != null) {
+      if (acosValue == null) missing += 1;
+      else {
+        checked += 1;
+        if (acosValue > acos) bad = true; else if (acosValue > acos * 0.9) warn = true;
+      }
     }
-    if (roas != null && roasValue != null) {
-      checked += 1;
-      if (roasValue < roas) bad = true; else if (roasValue < roas * 1.1) warn = true;
+    if (roas != null) {
+      if (roasValue == null) missing += 1;
+      else {
+        checked += 1;
+        if (roasValue < roas) bad = true; else if (roasValue < roas * 1.1) warn = true;
+      }
     }
-    if (profit != null && profitValue != null) {
-      checked += 1;
-      if (profitValue < profit) bad = true; else if (profitValue < profit * 1.1) warn = true;
+    if (profit != null) {
+      if (profitValue == null) missing += 1;
+      else {
+        checked += 1;
+        if (profitValue < profit) bad = true; else if (profitValue < profit * 1.1) warn = true;
+      }
     }
+    if (bad) return 'bad';
+    if (missing) return 'insufficient';
     if (!checked) return null;
-    return bad ? 'bad' : warn ? 'warn' : 'ok';
+    return warn ? 'warn' : 'ok';
   }
 
   // Расход по товарным строкам: у каждой строки своя доля расхода.
@@ -334,17 +381,24 @@ window.LocalAPI = (() => {
     return seen ? total : null;
   }
 
-  // Прибыль по рекламе: роялти после удержания минус расход, плюс POAS и светофор цели.
+  // Прибыль по рекламе. Основная база — до удержания: роялти минус расход.
+  // Удержание показывается отдельно как сценарий, а не как налог.
   function withAdProfit(row, settings, keys) {
     const conf = settings || kdpSettings();
     const spend = typeof row.spend === 'number' && Number.isFinite(row.spend) ? row.spend : null;
     const gross = typeof row.royalty === 'number' && Number.isFinite(row.royalty) ? row.royalty : null;
+    const before = gross != null && spend != null ? round2(gross - spend) : null;
+    const withholdingAmount = gross != null && conf.withholding_pct != null
+      ? round2(gross * conf.withholding_pct / 100) : null;
+    const cash = before != null && withholdingAmount != null ? round2(before - withholdingAmount) : null;
     const afterTax = netRoyalty(gross, conf.withholding_pct);
     const profit = afterTax != null && spend != null ? round2(afterTax - spend) : null;
     const poas = afterTax != null && spend > 0 ? Math.round(afterTax / spend * 10000) / 10000 : null;
     const acosValue = row.sales > 0 && spend != null ? spend / row.sales * 100 : null;
-    const status = targetStatus({ acos_value: acosValue, roas_value: poas, profit_value: profit }, conf.targets, keys);
-    return { royalty_after_tax: afterTax, profit, poas, target_status: status };
+    const status = targetStatus({ acos_value: acosValue, roas_value: poas, profit_value: before }, conf.targets, keys);
+    return { royalty_after_tax: afterTax, profit_before_withholding: before,
+      withholding_amount: withholdingAmount, cash_after_withholding: cash,
+      profit, poas, target_status: status };
   }
 
   function kdpAnalytics(params) {
@@ -381,15 +435,20 @@ window.LocalAPI = (() => {
     const currencyOK = DATA.kdp.currency === 'USD' && DATA.meta.account && DATA.meta.account.currency === 'USD' &&
       factCurrencies.length === 1 && factCurrencies[0] === 'USD';
     const bookCatalog = Array.isArray(DATA.kdp.catalog) ? DATA.kdp.catalog : [];
-    const rates = new Map(bookCatalog.map((book) => [book.asin, book.royalty_per_unit]));
     const estimates = selected.map((row) => {
       if (!Number.isSafeInteger(row.total_units) || row.total_units < 0 ||
           (row.other_units != null && row.other_units !== 0) || !row.units_by_asin || typeof row.units_by_asin !== 'object') return null;
       const units = Object.entries(row.units_by_asin);
       if (units.some(([, n]) => !Number.isSafeInteger(n) || n < 0) ||
           units.reduce((sum, [, n]) => sum + n, 0) !== row.total_units) return null;
-      if (units.some(([asin, n]) => n > 0 && (typeof rates.get(asin) !== 'number' || !Number.isFinite(rates.get(asin)) || rates.get(asin) < 0))) return null;
-      return units.reduce((sum, [asin, n]) => sum + (n ? n * rates.get(asin) : 0), 0);
+      let amount = 0;
+      for (const [asin, n] of units) {
+        if (!n) continue;
+        const rate = datedRates().at(asin, 'royalty', row.date);
+        if (rate == null) return null;
+        amount += n * rate;
+      }
+      return amount;
     }).filter((v) => v !== null);
     const estimated_royalty = { sum: estimates.length ? estimates.reduce((a, b) => a + b, 0) : null, covered: estimates.length, days };
     const productRows = (DATA.facts.product_day || []).filter((r) => inWindow(r[0], start, end));
@@ -405,9 +464,20 @@ window.LocalAPI = (() => {
       const values = selected.map((row) => row.units_by_asin && row.units_by_asin[book.asin])
         .filter((v) => typeof v === 'number' && Number.isFinite(v));
       const units = { sum: values.length ? values.reduce((a, b) => a + b, 0) : null, covered: values.length, days };
-      const rate = typeof book.royalty_per_unit === 'number' && Number.isFinite(book.royalty_per_unit) ? book.royalty_per_unit : null;
       const ad = royaltyFromProductRows(productByAsin.get(book.asin) || []);
-      const est = units.sum != null && rate != null ? units.sum * rate : null;
+      let est = null;
+      if (units.covered === days && units.sum != null) {
+        let amount = 0, known = true;
+        for (const row of selected) {
+          const n = row.units_by_asin && row.units_by_asin[book.asin];
+          if (!Number.isSafeInteger(n) || n < 0) { known = false; break; }
+          if (!n) continue;
+          const rate = datedRates().at(book.asin, 'royalty', row.date);
+          if (rate == null) { known = false; break; }
+          amount += n * rate;
+        }
+        if (known) est = round2(amount);
+      }
       const adsUnits = ad ? ad.royalty_units : null;
       const adsRoyalty = ad ? ad.royalty : null;
       const settings = kdpSettings();
@@ -415,6 +485,9 @@ window.LocalAPI = (() => {
       const bookProfit = withAdProfit({ royalty: est, spend: adsSpend, sales: adsRoyalty }, settings, [book.asin, 'ALL']);
       return { ...book, units, royalty_estimate: est,
         royalty_after_tax: netRoyalty(est, settings.withholding_pct), ads_spend: adsSpend,
+        profit_before_withholding: bookProfit.profit_before_withholding,
+        withholding_amount: bookProfit.withholding_amount,
+        cash_after_withholding: bookProfit.cash_after_withholding,
         profit: bookProfit.profit, poas: bookProfit.poas, target_status: bookProfit.target_status,
         ads_units: adsUnits, ads_royalty: adsRoyalty,
         organic_units: units.covered === days && units.sum != null && adsUnits != null ? units.sum - adsUnits : null,
@@ -444,12 +517,20 @@ window.LocalAPI = (() => {
         ? adRoyalty.total : null;
       const royaltyDay = typeof row.total_royalty === 'number' ? row.total_royalty : null;
       const spendDay = a && a.spendOK ? a.spend : null;
-      const royaltyDayAfterTax = netRoyalty(royaltyDay, kdpSettings().withholding_pct);
+      const withholdingPct = kdpSettings().withholding_pct;
+      const royaltyDayAfterTax = netRoyalty(royaltyDay, withholdingPct);
+      const beforeDay = royaltyDay != null && spendDay != null ? round2(royaltyDay - spendDay) : null;
+      const withholdingDay = royaltyDay != null && withholdingPct != null ? round2(royaltyDay * withholdingPct / 100) : null;
+      const revenueDay = typeof row.total_revenue === 'number' ? row.total_revenue : null;
       return {
         date: row.date, units,
         basis: row.basis || null,
+        profit_before_withholding: beforeDay,
+        withholding_amount: withholdingDay,
+        cash_after_withholding: beforeDay != null && withholdingDay != null ? round2(beforeDay - withholdingDay) : null,
+        margin_pct: beforeDay != null && revenueDay != null && revenueDay > 0 ? beforeDay / revenueDay * 100 : null,
         profit: royaltyDayAfterTax != null && spendDay != null ? round2(royaltyDayAfterTax - spendDay) : null,
-        revenue: typeof row.total_revenue === 'number' ? row.total_revenue : null,
+        revenue: revenueDay,
         royalty: royaltyDay,
         royalty_after_tax: royaltyDayAfterTax,
         ads_spend: a && a.spendOK ? a.spend : null,
@@ -476,17 +557,30 @@ window.LocalAPI = (() => {
     const settings = kdpSettings();
     const moneyOK = currencyOK && coverageOK && ads.covered === days && ads.spend != null;
     const royaltyTotalOK = moneyOK && total_royalty.covered === days && total_royalty.sum != null;
-    const royaltyAfterTaxTotal = royaltyTotalOK ? netRoyalty(total_royalty.sum, settings.withholding_pct) : null;
+    const grossRoyalty = royaltyTotalOK ? total_royalty.sum : null;
+    const royaltyAfterTaxTotal = grossRoyalty != null ? netRoyalty(grossRoyalty, settings.withholding_pct) : null;
+    const profitBeforeWithholding = grossRoyalty != null ? round2(grossRoyalty - ads.spend) : null;
+    const withholdingAmount = grossRoyalty != null && settings.withholding_pct != null
+      ? round2(grossRoyalty * settings.withholding_pct / 100) : null;
+    const cashAfterWithholding = profitBeforeWithholding != null && withholdingAmount != null
+      ? round2(profitBeforeWithholding - withholdingAmount) : null;
     const profitTotal = royaltyAfterTaxTotal != null ? round2(royaltyAfterTaxTotal - ads.spend) : null;
     const poasTotal = royaltyAfterTaxTotal != null && ads.spend > 0 ? Math.round(royaltyAfterTaxTotal / ads.spend * 10000) / 10000 : null;
     const acosRetail = moneyOK && ads.sales > 0 ? ads.spend / ads.sales * 100 : null;
-    const overviewStatus = targetStatus({ acos_value: acosRetail, roas_value: poasTotal, profit_value: profitTotal },
+    const adRoasRoyalty = moneyOK && ads.spend > 0 && adsRoyalty.sum != null ? adsRoyalty.sum / ads.spend : null;
+    const marginPct = profitBeforeWithholding != null && total_revenue.sum != null && total_revenue.sum > 0
+      ? profitBeforeWithholding / total_revenue.sum * 100 : null;
+    const breakEvenTacos = royaltyTotalOK && total_revenue.sum != null && total_revenue.sum > 0
+      ? grossRoyalty / total_revenue.sum * 100 : null;
+    const overviewStatus = targetStatus({ acos_value: acosRetail, roas_value: adRoasRoyalty, profit_value: profitBeforeWithholding },
       settings.targets, ['ALL']);
     return {
       available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency,
       settings, royalty_after_tax: royaltyAfterTaxTotal, profit: profitTotal, poas: poasTotal,
-      acos_retail: acosRetail, target_status: overviewStatus,
-      breakeven_acos: royaltyTotalOK && total_revenue.sum > 0 ? royaltyAfterTaxTotal / total_revenue.sum * 100 : null,
+      profit_before_withholding: profitBeforeWithholding, margin_pct: marginPct,
+      withholding_amount: withholdingAmount, cash_after_withholding: cashAfterWithholding,
+      acos_retail: acosRetail, ad_roas_royalty: adRoasRoyalty, target_status: overviewStatus,
+      breakeven_tacos: breakEvenTacos,
       money_basis: DATA.kdp.money_basis === 'estimate_current_prices' ? 'estimate_current_prices' : 'actual', books, daily, ads_daily: adsDaily,
       days_with_data: selected.length,
       ads_royalty: adsRoyalty,
