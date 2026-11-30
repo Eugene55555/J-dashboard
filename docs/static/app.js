@@ -710,7 +710,7 @@ views.overview = async () => {
     <div class="kpi"><div class="label">ROAS роялти · всего</div><div class="value">${fmtRoas(totals.roas_royalty)}</div>
       <div class="delta"></div><div class="sub">Все роялти / расход</div></div>${totals.profit_before_withholding == null ? '' : `
     <div class="kpi"><div class="label">Прибыль после рекламы</div><div class="value" style="color:${totals.profit_before_withholding >= 0 ? 'inherit' : 'var(--bad, #ff7a7a)'}">$${fmtMoney(totals.profit_before_withholding)}</div>
-      <div class="delta"></div><div class="sub">все роялти − расход рекламы${totals.margin_pct == null ? '' : ' · маржа ' + fmtPct(totals.margin_pct, 1) + ' выручки KDP'}</div></div>`}${totals.poas == null ? '' : `
+      <div class="delta"></div><div class="sub">все роялти − расход рекламы${totals.margin_pct == null ? '' : ' · маржа ' + fmtPct(totals.margin_pct, 1) + ' выручки KDP'}</div></div>`}${totals.poas == null || !(totals.settings && totals.settings.withholding_pct > 0) ? '' : `
     <div class="kpi"><div class="label">POAS роялти</div><div class="value">${fmtRoas(totals.poas)}</div>
       <div class="delta"></div><div class="sub">роялти после удержания / расход · ${statusChip(totals.target_status)}</div></div>`}
     ${totals.breakeven_tacos == null ? '' : `<div class="kpi"><div class="label">Точка безубыточности</div><div class="value">${fmtPct(totals.breakeven_tacos, 1)}</div>
