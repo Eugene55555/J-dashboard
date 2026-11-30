@@ -394,8 +394,9 @@ window.LocalAPI = (() => {
     const afterTax = netRoyalty(gross, conf.withholding_pct);
     const profit = afterTax != null && spend != null ? round2(afterTax - spend) : null;
     const poas = afterTax != null && spend > 0 ? Math.round(afterTax / spend * 10000) / 10000 : null;
+    const adRoas = gross != null && spend > 0 ? gross / spend : null;
     const acosValue = row.sales > 0 && spend != null ? spend / row.sales * 100 : null;
-    const status = targetStatus({ acos_value: acosValue, roas_value: poas, profit_value: before }, conf.targets, keys);
+    const status = targetStatus({ acos_value: acosValue, roas_value: adRoas, profit_value: before }, conf.targets, keys);
     return { royalty_after_tax: afterTax, profit_before_withholding: before,
       withholding_amount: withholdingAmount, cash_after_withholding: cash,
       profit, poas, target_status: status };
@@ -957,12 +958,14 @@ window.LocalAPI = (() => {
       royalty: total(index.royalty, from, before) };
     const a = { spend: total(index.spend, date, after), sales: total(index.sales, date, after),
       royalty: total(index.royalty, date, after) };
-    if (b.spend.days < 3 || a.spend.days < 3) return null;
+    // Same-length, fully covered windows only: comparing 3 days with 7 days (or a
+    // partial royalty sum) produces a confident but meaningless “effect”.
+    if (b.spend.days !== 7 || a.spend.days !== 7) return null;
     const pack = (side) => ({
-      days: side.spend.days, spend: round2(side.spend.sum), sales: round2(side.sales.sum),
-      royalty: side.royalty.days ? round2(side.royalty.sum) : null,
+      days: 7, spend: round2(side.spend.sum), sales: round2(side.sales.sum),
+      royalty: side.royalty.days === 7 ? round2(side.royalty.sum) : null,
       acos: side.sales.sum > 0 ? side.spend.sum / side.sales.sum * 100 : null,
-      roas_royalty: side.royalty.days && side.spend.sum > 0 ? side.royalty.sum / side.spend.sum : null,
+      roas_royalty: side.royalty.days === 7 && side.spend.sum > 0 ? side.royalty.sum / side.spend.sum : null,
     });
     return { before: pack(b), after: pack(a) };
   }

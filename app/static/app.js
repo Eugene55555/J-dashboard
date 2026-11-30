@@ -555,10 +555,11 @@ function effectHtml(effect) {
     const good = betterUp ? up : !up;
     return `<span class="val ${Math.abs(b - a) < 1e-9 ? '' : good ? 'up' : 'down'}">${up ? '▲' : '▼'}</span>`;
   };
-  return `<div class="effect"><div class="effect-title">Эффект · ${fmtInt(before.days)} дн. до → ${fmtInt(after.days)} дн. после</div>
+  return `<div class="effect"><div class="effect-title">Сравнение · ${fmtInt(before.days)} дн. до → ${fmtInt(after.days)} дн. после</div>
     <div class="effect-row">Расход <b>${money(before.spend)}</b> → <b>${money(after.spend)}</b> ${arrow(before.spend, after.spend, false)}</div>
     <div class="effect-row">ACOS <b>${fmtPct(before.acos, 1)}</b> → <b>${fmtPct(after.acos, 1)}</b> ${arrow(before.acos, after.acos, false)}</div>
-    <div class="effect-row">ROAS роялти <b>${fmtRoas(before.roas_royalty)}</b> → <b>${fmtRoas(after.roas_royalty)}</b> ${arrow(before.roas_royalty, after.roas_royalty, true)}</div></div>`;
+    <div class="effect-row">ROAS роялти <b>${fmtRoas(before.roas_royalty)}</b> → <b>${fmtRoas(after.roas_royalty)}</b> ${arrow(before.roas_royalty, after.roas_royalty, true)}</div>
+    <div class="sub">Без контрольной группы: это наблюдение, не доказательство причинности.</div></div>`;
 }
 
 function statusChip(status) {

@@ -484,10 +484,11 @@ test('журнал изменений показывает эффект прав
   assert.equal(rows[0].effect.before.spend, 14);
   vm.runInContext("state.start='2025-12-25';state.end='2026-01-09';",ctx);
   const html = await vm.runInContext('views.changes()',ctx);
-  assert.match(html, /Эффект · 7 дн\. до/);
+  assert.match(html, /Сравнение · 7 дн\. до/);
+  assert.match(html, /не доказательство причинности/);
 });
 
-test('эффект не считается, когда по одну сторону меньше трёх дней с данными', async () => {
+test('эффект не считается, когда окно до или после покрыто не полностью', async () => {
   const fixture = {...dataFor(ratesKdp, productDay), facts:{campaign_day:ads, product_day:productDay, target_day:[]},
     coverage: coverageFor(ads), changes:[{change_date: '2026-01-02', campaign_id: 'a', entity_type: 'CAMPAIGN',
       field: 'STATUS', old_value: 'ENABLED', new_value: 'PAUSED', source: 'AMAZON_HISTORY'}], adgroups: []};

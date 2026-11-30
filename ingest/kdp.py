@@ -131,6 +131,7 @@ def parse_history(rows, catalog_asins):
     if [str(_cell(rows[0], i) or '').strip() for i in range(6)] != HISTORY_HEADER:
         raise ValueError('history headers do not match expected layout')
     out = []
+    seen_history = set()
     for row_no, row in enumerate(rows[1:], 2):
         asin = _cell(row, 0)
         if _blank(asin):
@@ -149,6 +150,10 @@ def parse_history(rows, catalog_asins):
         day = _date(_cell(row, 3), f'history row {row_no} effective date')
         if day is None:
             raise ValueError(f'history row {row_no}: effective date required')
+        key = (asin, kind, day)
+        if key in seen_history:
+            raise ValueError(f'history row {row_no}: duplicate ASIN/kind/effective date')
+        seen_history.add(key)
         out.append({'asin': asin, 'kind': kind, 'value': value, 'effective_from': day,
                     'source': _text(_cell(row, 4), f'history row {row_no} source')})
     return sorted(out, key=lambda h: (h['asin'], h['kind'], h['effective_from']))

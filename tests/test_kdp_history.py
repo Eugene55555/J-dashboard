@@ -66,6 +66,9 @@ class HistoryTest(unittest.TestCase):
             parse_history(base + [[ASINS[0], 'Скидка', 5, '2026-01-01', '', '']], set(ASINS))
         with self.assertRaisesRegex(ValueError, 'missing from catalog'):
             parse_history(base + [['B999999999', 'Цена', 5, '2026-01-01', '', '']], set(ASINS))
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            parse_history(base + [[ASINS[0], 'Цена', 5, '2026-01-01', '', ''],
+                                  [ASINS[0], 'Цена', 6, '2026-01-01', '', '']], set(ASINS))
 
     def test_one_unpriced_sale_makes_only_its_metric_unknown(self):
         for field, index in [('revenue', 4), ('royalty', 5)]:
