@@ -32,20 +32,27 @@ KDP_ACCOUNT = "eugene"
 KDP_PROFILE = "2346284607821433"
 PAGES = ("index.html", "style.css", "app.js", "local.js", "favicon.svg")
 
-GATE_HTML = """<div class="gate hidden" id="gate">
-  <form class="gate-card" id="gate-form" autocomplete="on">
+GATE_HTML = """<div class="gate" id="gate">
+  <div class="gate-card">
     <div class="brand">
       <div class="brand-mark">J</div>
       <div><div class="brand-name">J-dashboard</div>
         <div class="brand-sub">Amazon Ads · приватный доступ</div></div>
     </div>
-    <label for="gate-login">Логин</label>
-    <input id="gate-login" required type="text" autocapitalize="none" autocomplete="username">
-    <label for="gate-password">Пароль</label>
-    <input id="gate-password" required type="password" autocomplete="current-password">
-    <button class="btn primary" type="submit" id="gate-btn">Войти</button>
-    <div class="gate-err" id="gate-error" role="alert"></div>
-  </form>
+    <p id="gate-status" role="status">Загружаем кабинет…</p>
+    <button class="btn primary hidden" type="button" id="gate-retry">Повторить загрузку</button>
+    <noscript>Для входа включите JavaScript и обновите страницу.</noscript>
+    <form id="gate-form" autocomplete="on" hidden>
+      <h1 class="auth-title">Вход в кабинет</h1>
+      <p class="auth-note">Введите пароль, чтобы открыть отчёты в этой вкладке.</p>
+      <label for="gate-login">Логин</label>
+      <input id="gate-login" required type="text" autocapitalize="none" autocomplete="username">
+      <label for="gate-password">Пароль</label>
+      <input id="gate-password" required type="password" autocomplete="current-password">
+      <button class="btn primary" type="submit" id="gate-btn">Войти</button>
+      <div class="gate-err" id="gate-error" role="alert"></div>
+    </form>
+  </div>
 </div>"""
 ITERATIONS = 200_000
 
@@ -107,7 +114,7 @@ def write_ui(out_dir: Path, *, encrypted: bool) -> None:
         data_url = "data.enc.json" + (f"?v={version}" if version else "")
         html = html.replace('window.J_STATIC = { dataUrl: "data.json" };',
                             f'window.J_STATIC = {{ dataUrl: "{data_url}", encrypted: true }};')
-        html = html.replace('<div class="shell">', GATE_HTML + '\n<div class="shell">')
+        html = html.replace('<div class="shell">', GATE_HTML + '\n<div class="shell" hidden>')
     elif (out_dir / "data.json").is_file():
         version = hashlib.sha256((out_dir / "data.json").read_bytes()).hexdigest()[:12]
         html = html.replace('dataUrl: "data.json"', f'dataUrl: "data.json?v={version}"')

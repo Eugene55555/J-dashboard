@@ -5,27 +5,35 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>J-dashboard · Amazon Ads</title>
-<link rel="stylesheet" href="static/style.css?v=48e9586dacf3">
+<link rel="stylesheet" href="static/style.css?v=6db7cc5c59f9">
 <link rel="icon" href="static/favicon.svg?v=d088a992238c" type="image/svg+xml">
 </head>
 <body>
-<div class="gate hidden" id="gate">
-  <form class="gate-card" id="gate-form" autocomplete="on">
+<div class="gate" id="gate">
+  <div class="gate-card">
     <div class="brand">
       <div class="brand-mark">J</div>
       <div><div class="brand-name">J-dashboard</div>
         <div class="brand-sub">Amazon Ads · приватный доступ</div></div>
     </div>
-    <label for="gate-login">Логин</label>
-    <input id="gate-login" required type="text" autocapitalize="none" autocomplete="username">
-    <label for="gate-password">Пароль</label>
-    <input id="gate-password" required type="password" autocomplete="current-password">
-    <button class="btn primary" type="submit" id="gate-btn">Войти</button>
-    <div class="gate-err" id="gate-error" role="alert"></div>
-  </form>
+    <p id="gate-status" role="status">Загружаем кабинет…</p>
+    <button class="btn primary hidden" type="button" id="gate-retry">Повторить загрузку</button>
+    <noscript>Для входа включите JavaScript и обновите страницу.</noscript>
+    <form id="gate-form" autocomplete="on" hidden>
+      <h1 class="auth-title">Вход в кабинет</h1>
+      <p class="auth-note">Введите пароль, чтобы открыть отчёты в этой вкладке.</p>
+      <label for="gate-login">Логин</label>
+      <input id="gate-login" required type="text" autocapitalize="none" autocomplete="username">
+      <label for="gate-password">Пароль</label>
+      <input id="gate-password" required type="password" autocomplete="current-password">
+      <button class="btn primary" type="submit" id="gate-btn">Войти</button>
+      <div class="gate-err" id="gate-error" role="alert"></div>
+    </form>
+  </div>
 </div>
-<div class="shell">
+<div class="shell" hidden>
   <aside class="side">
+    <div class="side-top">
     <div class="brand">
       <div class="brand-mark">J</div>
       <div>
@@ -34,7 +42,12 @@
       </div>
     </div>
 
-    <nav class="nav" id="nav">
+    <button type="button" class="nav-toggle btn" id="nav-toggle" aria-controls="section-drawer" aria-expanded="false">
+      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Разделы
+    </button>
+    </div>
+    <div class="side-body" id="section-drawer">
+    <nav class="nav" id="nav" aria-label="Разделы кабинета">
       <div class="nav-label">Аналитика</div>
       <button data-view="overview" data-short="Обзор">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg>
@@ -52,7 +65,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <span class="nav-text">Поисковые термины</span>
       </button>
-      <button data-view="placements" data-short="Размещ.">
+      <button data-view="placements" data-short="Размещения">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>
         <span class="nav-text">Размещения</span>
       </button>
@@ -77,7 +90,7 @@
 
     <div class="side-foot">
       <div class="acct">
-        <span class="acct-dot"></span>
+        <span class="acct-symbol" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="3"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/></svg></span>
         <div style="flex:1;min-width:0">
           <select class="acct-select" id="account-select" title="Кабинет"></select>
           <div class="acct-meta" id="acct-meta">—</div>
@@ -89,24 +102,26 @@
         </svg>
         Выйти
       </button>
+      <div id="pill-sync" class="sync-note">Обновление по запросу</div>
+    </div>
     </div>
   </aside>
 
   <main class="main">
     <div class="topbar">
       <div>
-        <h1 class="page-title" id="view-title"></h1>
+        <h1 class="page-title" id="view-title" tabindex="-1"></h1>
         <div class="page-sub" id="view-sub"></div>
       </div>
       <div class="top-actions">
         <button class="btn ghost filters-toggle" id="filters-toggle" aria-controls="dashboard-filters" aria-expanded="false" type="button">Фильтры ▾</button>
-        <span class="pill" id="pill-days">—</span>
-        <span class="pill" id="pill-sync" title="Данные обновляет агент по запросу владельца">обновление — по запросу</span>
+        <div class="period-readout"><span class="field-caption">Период отчёта</span><span id="pill-days">—</span></div>
       </div>
     </div>
 
     <section class="filters" id="dashboard-filters" aria-label="Фильтры отчёта">
-      <div class="seg" id="presets">
+      <div class="filter-field field-presets"><span class="field-caption">Быстрый выбор</span>
+      <div class="seg" id="presets" role="group" aria-label="Быстрый выбор периода">
         <button data-preset="1">1 день</button>
         <button data-preset="7" class="active">7 дней</button>
         <button data-preset="14">14 дней</button>
@@ -116,36 +131,42 @@
         <button data-preset="all">За все время</button>
         <button data-preset="custom">Свой</button>
       </div>
+      </div>
+      <div class="filter-field field-dates"><span class="field-caption">Даты</span>
       <div class="dates" id="dates">
         <input type="date" id="date-start" aria-label="Начало периода">
         <span>—</span>
         <input type="date" id="date-end" aria-label="Конец периода">
       </div>
+      </div>
       <div class="dates-err hidden" id="date-error" role="alert"></div>
-      <div class="spacer"></div>
+      <div class="filter-field field-status"><label class="field-caption" for="status-filter">Статус</label>
       <select class="select-mini" id="status-filter" title="Статус кампании">
         <option value="">Все статусы</option>
-        <option value="ENABLED">ENABLED</option>
-        <option value="PAUSED">PAUSED</option>
-        <option value="ARCHIVED">ARCHIVED</option>
+        <option value="ENABLED">Активные</option>
+        <option value="PAUSED">На паузе</option>
+        <option value="ARCHIVED">В архиве</option>
       </select>
+      </div>
+      <div class="filter-field field-campaign"><span class="field-caption">Кампании</span>
       <div class="picker" id="picker">
-        <button class="picker-btn" id="picker-btn" aria-expanded="false" aria-controls="picker-panel">
+        <button type="button" class="picker-btn" id="picker-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="picker-panel">
           <span id="picker-label">Все кампании</span>
-          <span class="chev">▾</span>
+          <span class="chev" aria-hidden="true">▾</span>
         </button>
         <div class="picker-panel" id="picker-panel" role="dialog" aria-label="Выбор кампаний">
-          <input class="picker-search" id="picker-search" type="search" placeholder="Поиск кампании по названию или ID…">
-          <div class="picker-count" id="picker-count"></div>
+          <input class="picker-search" id="picker-search" type="search" aria-label="Поиск кампании по названию или ID" placeholder="Название кампании или ID">
+          <div class="picker-count" id="picker-count" role="status"></div>
           <label class="picker-all"><input type="checkbox" id="picker-all" checked> Все кампании</label>
-          <div id="picker-list"></div>
           <div class="picker-empty hidden" id="picker-empty">Ничего не найдено — измените запрос</div>
+          <div id="picker-list"></div>
           <div class="picker-foot">
-            <button class="link-btn" id="picker-found">Выбрать найденные</button>
-            <button class="link-btn" id="picker-clear">Сбросить (все кампании)</button>
-            <button class="link-btn" id="picker-apply">Применить</button>
+            <button type="button" class="link-btn" id="picker-found">Выбрать найденные</button>
+            <button type="button" class="link-btn" id="picker-clear" title="Сразу показать все кампании">Сбросить (все кампании)</button>
+            <button type="button" class="btn primary" id="picker-apply">Применить</button>
           </div>
         </div>
+      </div>
       </div>
     </section>
 
@@ -156,7 +177,7 @@
 <div class="tooltip" id="tooltip"></div>
 
 <script>window.J_STATIC = { dataUrl: "data.enc.json?v=80a15159fd6e", encrypted: true };</script>
-<script src="static/local.js?v=ec33a12e2be7"></script>
-<script src="static/app.js?v=4750adad408b"></script>
+<script src="static/local.js?v=6d9e3aab777d"></script>
+<script src="static/app.js?v=bf2202129c47"></script>
 </body>
 </html>

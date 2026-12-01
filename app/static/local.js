@@ -85,16 +85,51 @@ window.LocalAPI = (() => {
     return delay ? `Неверный логин или пароль. Следующая попытка через ${delay} с.` : 'Неверный логин или пароль';
   }
 
+  const STORAGE_PROBLEM = 'Не удалось использовать хранилище браузера. Разрешите сайту сохранять данные или освободите место и повторите загрузку.';
+
+  function showGateProblem(message) {
+    const status = document.getElementById('gate-status');
+    status.textContent = message;
+    status.hidden = false;
+    document.getElementById('gate-form').hidden = true;
+    const retry = document.getElementById('gate-retry');
+    retry.classList.remove('hidden');
+    retry.onclick = () => window.location.reload();
+  }
+
+  function revealDashboard() {
+    document.getElementById('gate').classList.add('hidden');
+    document.querySelector('.shell').hidden = false;
+  }
+
   async function unlock() {
-    const cfg = await (await fetch(window.J_STATIC.dataUrl, { cache: 'no-store' })).json();
-    sessionStorage.removeItem(LEGACY_KEY);  // пароль из прежней версии не держим
-    const key = await savedKey();
+    let key;
+    try {
+      // Если браузер запретил хранение, не начинаем вход без счётчика попыток и сессии.
+      localStorage.getItem(GATE_KEY);
+      sessionStorage.removeItem(LEGACY_KEY);
+      key = await savedKey();
+    } catch (err) {
+      showGateProblem(STORAGE_PROBLEM);
+      throw err;
+    }
+    let cfg;
+    try {
+      const response = await fetch(window.J_STATIC.dataUrl, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      cfg = await response.json();
+      if (cfg?.v !== 1 || cfg.kdf !== 'PBKDF2-SHA256' || !Number.isSafeInteger(cfg.iter) || cfg.iter <= 0 ||
+          !['login', 'salt', 'nonce', 'ct'].every(field => typeof cfg[field] === 'string' && cfg[field].length)) {
+        throw new Error('Неверный формат снимка кабинета');
+      }
+    } catch (err) {
+      showGateProblem('Не удалось загрузить данные кабинета. Проверьте соединение и повторите загрузку.');
+      throw err;
+    }
     if (key) {
       try {
         const data = await decryptWith(key, cfg);
-        const ready = document.getElementById('gate');
-        if (ready) ready.classList.add('hidden');
-        document.body.classList.remove('locked');
+        revealDashboard();
         return data;
       } catch (err) { sessionStorage.removeItem(UNLOCK_KEY); }
     }
@@ -105,10 +140,10 @@ window.LocalAPI = (() => {
     const passwordInput = document.getElementById('gate-password');
     if (!gate || !form) throw new Error('нет формы входа');
     loginInput.value = cfg.login || '';
-    gate.classList.remove('hidden');
-    document.body.classList.add('locked');
+    document.getElementById('gate-status').hidden = true;
+    form.hidden = false;
     passwordInput.focus();
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       form.onsubmit = async (event) => {
         event.preventDefault();
         error.textContent = '';
@@ -119,17 +154,26 @@ window.LocalAPI = (() => {
         const button = document.getElementById('gate-btn');
         button.disabled = true;
         try {
-          const key = await deriveKey(passwordInput.value, cfg);
-          const data = await decryptWith(key, cfg);
-          sessionStorage.setItem(UNLOCK_KEY, bytesToB64(await crypto.subtle.exportKey('raw', key)));
+          let key, data;
+          try {
+            key = await deriveKey(passwordInput.value, cfg);
+            data = await decryptWith(key, cfg);
+          } catch (err) {
+            error.textContent = gateMessage(gateFail());
+            passwordInput.select();
+            return;
+          }
           passwordInput.value = '';
+          try {
+            sessionStorage.setItem(UNLOCK_KEY, bytesToB64(await crypto.subtle.exportKey('raw', key)));
+          } catch (err) {
+            showGateProblem(STORAGE_PROBLEM);
+            reject(err);
+            return;
+          }
           gateReset();
-          gate.classList.add('hidden');
-          document.body.classList.remove('locked');
+          revealDashboard();
           resolve(data);
-        } catch (err) {
-          error.textContent = gateMessage(gateFail());
-          passwordInput.select();
         } finally {
           button.disabled = false;
         }

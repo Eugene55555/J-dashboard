@@ -3,7 +3,7 @@
 
 const state = {
   view: 'overview',
-  account: localStorage.getItem('jd_account') || null,
+  account: null,
   preset: '7',
   start: null,
   end: null,
@@ -18,6 +18,7 @@ const state = {
   targetIdle: false,
   changeGroup: '',
   changeEntity: '',
+  chartDataOpen: false,
 };
 
 const STORE_KEY = 'jd_state';
@@ -189,18 +190,24 @@ const TITLES = {
 
 function paintChrome(view) {
   applyFiltersVisibility();
-  $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  $$('#nav button').forEach((b) => {
+    const active = b.dataset.view === view;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-current', active ? 'page' : 'false');
+  });
   $('#view-title').textContent = TITLES[view][0];
   $('#view-sub').textContent = TITLES[view][1];
 }
 
 function applyFiltersVisibility() {
   const mobile = window.matchMedia('(max-width: 820px)').matches;
+  const compactNav = window.matchMedia('(max-width: 900px)').matches;
   $$('#nav button').forEach((b) => {
     const label = b.querySelector('.nav-text');
     if (!label) return;
-    if (!b.dataset.full) b.dataset.full = label.textContent;
-    label.textContent = mobile ? (b.dataset.short || b.dataset.full) : b.dataset.full;
+    if (!b.dataset.full) b.dataset.full = label.textContent.trim();
+    // В выдвижном меню короткие названия держат строки одной высоты.
+    label.textContent = compactNav ? (b.dataset.short || b.dataset.full) : b.dataset.full;
   });
   $('.filters').classList.toggle('hidden', mobile && !state.filtersOpen);
   const datesOnly = state.view === 'data' || state.view === 'kdp';
@@ -257,7 +264,7 @@ function delta(cur, prev, { inverse = false, pp = false, suffix = '%' } = {}) {
   const good = inverse ? value < 0 : value > 0;
   const cls = Math.abs(value) < 0.05 ? 'flat' : (good ? 'up' : 'down');
   const arrow = Math.abs(value) < 0.05 ? '→' : (value > 0 ? '▲' : '▼');
-  return `<span class="${cls}">${arrow} ${text}</span><span style="color:var(--dim)">к прошлому периоду</span>`;
+  return `<span class="${cls}">${arrow} ${text}</span><span class="delta-note" style="color:var(--dim)">к прошлому периоду</span>`;
 }
 
 function kpiCard({ label, value, sub, deltaHtml, metric }) {
@@ -306,12 +313,40 @@ function sparkline(canvas, values, color = '#ff9900') {
   ctx.fill();
 }
 
+/* Ось с «круглыми» подписями: 4 деления, шаг из привычного ряда. */
+function niceMax(peak) {
+  const target = Math.max(peak, 0) * 1.05 / 4;
+  if (!(target > 0)) return 1;
+  const mag = 10 ** Math.floor(Math.log10(target));
+  const n = target / mag;
+  const mult = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((m) => n <= m + 1e-9) || 10;
+  return mult * mag * 4;
+}
+
 function chartAxes(series, mode) {
   const keys = mode === 'volume' ? ['clicks','impressions'] : mode === 'efficiency' ? ['acos','cpc'] : ['spend','sales'];
   const peaks = keys.map(key => series.reduce((max,row) => Math.max(max, row[key] || 0), 0));
-  if (mode === 'money') peaks.fill(Math.max(...peaks));
-  const max = x => x > 0 ? x * 1.12 : 1;
-  return {left:max(peaks[0]), right:max(peaks[1])};
+  if (mode === 'money') {
+    const top = niceMax(Math.max(...peaks));
+    return {left: top, right: top};
+  }
+  return {left: niceMax(peaks[0]), right: niceMax(peaks[1])};
+}
+
+function chartTable(series, mode, grain) {
+  const defs = {
+    money: ['Расход, $', 'Продажи, $', (r) => fmtMoney(r.spend), (r) => fmtMoney(r.sales)],
+    volume: ['Клики', 'Показы', (r) => fmtInt(r.clicks), (r) => fmtInt(r.impressions)],
+    efficiency: ['ACOS, %', 'CPC, $', (r) => fmtPct(r.acos, 1), (r) => '$' + fmtNum(r.cpc)],
+  };
+  const [first, second, cellA, cellB] = defs[mode] || defs.money;
+  const label = (bucket) => bucket.length === 7
+    ? bucket.slice(5) + '.' + bucket.slice(0, 4) : bucket.slice(8) + '.' + bucket.slice(5, 7);
+  return `<table aria-label="Данные графика">
+    <caption>${grain === 'week' ? 'По неделям' : 'По дням'} · те же числа, что на графике</caption>
+    <thead><tr><th scope="col">Дата</th><th scope="col">${first}</th><th scope="col">${second}</th></tr></thead>
+    <tbody>${series.map((row) => `<tr><td>${esc(label(row.bucket))}</td><td>${cellA(row)}</td><td>${cellB(row)}</td></tr>`).join('')}</tbody>
+  </table>`;
 }
 
 function comboChart(canvas, series, mode) {
@@ -341,9 +376,9 @@ function comboChart(canvas, series, mode) {
   const maxBy = {[items[0].key]:axes.left, [items[1].key]:axes.right};
 
   // сетка
-  ctx.strokeStyle = 'rgba(30,44,68,.75)';
-  ctx.fillStyle = '#61758f';
-  ctx.font = '10.5px Inter, sans-serif';
+  ctx.strokeStyle = '#33404d';
+  ctx.fillStyle = '#a4b4c3';
+  ctx.font = '11.5px system-ui, sans-serif';
   ctx.textAlign = 'right';
   for (let i = 0; i <= 4; i++) {
     const y = padT + (plotH / 4) * i;
@@ -369,7 +404,7 @@ function comboChart(canvas, series, mode) {
     if ((i % labelEvery === 0 && (series.length - 1 - i) * step >= 40) || i === series.length - 1) {
       const label = row.bucket.length === 7 ? row.bucket.slice(5) + '.' + row.bucket.slice(0, 4)
         : row.bucket.slice(8) + '.' + row.bucket.slice(5, 7);
-      ctx.fillStyle = '#61758f';
+      ctx.fillStyle = '#a4b4c3';
       ctx.fillText(label, x, h - 8);
     }
     items.forEach((it) => {
@@ -682,7 +717,7 @@ views.overview = async () => {
   const cards = [
     kpiCard({ label: 'Расход', value: '$' + fmtMoney(cur.spend), metric: 'spend',
       deltaHtml: delta(cur.spend, prev.spend, { inverse: true }), sub: `CPC $${fmtNum(cur.cpc)}` }),
-    kpiCard({ label: 'Продажи', value: '$' + fmtMoney(cur.sales), metric: 'sales',
+    kpiCard({ label: 'Продажи по рекламе', value: '$' + fmtMoney(cur.sales), metric: 'sales',
       deltaHtml: delta(cur.sales, prev.sales), sub: `${fmtInt(cur.units)} шт.` }),
     kpiCard({ label: 'ACOS', value: fmtPct(cur.acos, 1), metric: 'acos',
       deltaHtml: delta(cur.acos, prev.acos, { inverse: true, pp: true }), sub: `ROAS ${fmtRoas(cur.roas)}` }),
@@ -692,7 +727,7 @@ views.overview = async () => {
       deltaHtml: delta(cur.clicks, prev.clicks), sub: `CTR ${fmtPct(cur.ctr)}` }),
     kpiCard({ label: 'Показы', value: fmtInt(cur.impressions), metric: 'impressions',
       deltaHtml: delta(cur.impressions, prev.impressions), sub: `CPM $${fmtNum(cur.impressions ? cur.spend / cur.impressions * 1000 : null)}` }),
-  ].join('');
+  ];
 
   // Роялти: для всего аккаунта — все роялти KDP (реклама + органика),
   // при фильтре кампаний KDP не фильтруется, поэтому остаётся только реклама.
@@ -740,20 +775,20 @@ views.overview = async () => {
   const prevGapDays = prevGap.length && (prevCoverage.days || 0) > 0 ? gapDays(prevGap) : 0;
 
   return `
-    <div class="kpis">${cards}${royaltyCards}</div>
-    ${kdp && kdp.available ? kdpPanel(kdp) : ''}
+    <section class="lead-kpis" aria-label="Основные показатели рекламы">${cards.slice(0, 3).join('')}</section>
+    <section class="activity-kpis" aria-label="Активность рекламы">${cards.slice(3).join('')}</section>
     ${data.data_range.min && data.data_range.min > data.period.start ? notice(`<b>Данные начинаются с ${fmtDate(data.data_range.min)}.</b> За более ранние дни отчётов в базе нет — они не показаны как нули.`) : ''}
     ${gap.length ? notice(`<b>Нет данных за ${fmtInt(gapDayCount)} ${plural(gapDayCount, ['день', 'дня', 'дней'])}: ${gapText(gap)}.</b> Суммы и сравнение с прошлым периодом считаются только по загруженным дням.`) : ''}
     ${prevGapDays ? notice(`<b>Сравнение неполное: в прошлом периоде ${fmtDate(data.period.previous.start)}—${fmtDate(data.period.previous.end)} нет данных за ${fmtInt(prevGapDays)} ${plural(prevGapDays, ['день', 'дня', 'дней'])}: ${gapText(prevGap)}.</b> Дельты «к прошлому периоду» могут быть искажены.`) : ''}
     ${cur.orders === 0 ? notice('<b>В выбранном периоде нет заказов.</b> Это может быть нормально для узкого окна; проверьте даты и кампании.') : ''}
-    <div class="grid-2">
+    <div class="grid-2 overview-charts">
       <div class="card">
         <div class="card-head">
           <div><div class="card-title">Динамика</div><div class="card-sub">${grain === 'week' ? 'по неделям' : 'по дням'}</div></div>
-          <div class="seg" id="chart-modes">
-            <button data-mode="money" class="${state.chart === 'money' ? 'active' : ''}">Деньги</button>
-            <button data-mode="volume" class="${state.chart === 'volume' ? 'active' : ''}">Объём</button>
-            <button data-mode="efficiency" class="${state.chart === 'efficiency' ? 'active' : ''}">Эффективность</button>
+          <div class="seg" id="chart-modes" role="group" aria-label="Показатели графика">
+            <button data-mode="money" aria-pressed="${state.chart === 'money'}" class="${state.chart === 'money' ? 'active' : ''}">Деньги</button>
+            <button data-mode="volume" aria-pressed="${state.chart === 'volume'}" class="${state.chart === 'volume' ? 'active' : ''}">Объём</button>
+            <button data-mode="efficiency" aria-pressed="${state.chart === 'efficiency'}" class="${state.chart === 'efficiency' ? 'active' : ''}">Эффективность</button>
           </div>
         </div>
         <div class="card-body">
@@ -763,6 +798,10 @@ views.overview = async () => {
             : state.chart === 'volume'
               ? '<span><i style="background:#ff9900"></i>Клики · слева</span><span><i class="line" style="background:#4aa8ff"></i>Показы · справа</span>'
               : '<span><i class="line" style="background:#ff9900"></i>ACOS · слева</span><span><i class="line" style="background:#4aa8ff"></i>CPC, $ · справа</span>'}</div>
+          <details class="chart-data" id="chart-data"${state.chartDataOpen ? ' open' : ''}>
+            <summary>Числа графика</summary>
+            ${chartTable(s, state.chart, grain)}
+          </details>
         </div>
       </div>
       <div class="card">
@@ -778,6 +817,8 @@ views.overview = async () => {
         </div>
       </div>
     </div>
+    ${royaltyCards ? `<section aria-labelledby="royalty-title" class="overview-royalties"><h2 class="section-heading" id="royalty-title">Роялти и прибыль</h2><div class="kpis royalties-kpis">${royaltyCards}</div></section>` : ''}
+    ${kdp && kdp.available ? kdpPanel(kdp) : ''}
     <div class="card">
       <div class="card-head"><div><div class="card-title">Кампании</div><div class="card-sub">сортировка по расходу</div></div></div>
       ${tableHtml('ov-campaigns', [
@@ -1247,10 +1288,16 @@ function afterRender() {
           });
         });
     }
+    const chartData = $('#chart-data');
+    if (chartData) chartData.ontoggle = () => { state.chartDataOpen = chartData.open; };
     $$('#chart-modes button').forEach((b) => {
       b.onclick = () => {
         state.chart = b.dataset.mode;
-        $$('#chart-modes button').forEach((x) => x.classList.toggle('active', x === b));
+        $$('#chart-modes button').forEach((x) => {
+          const active = x === b;
+          x.classList.toggle('active', active);
+          x.setAttribute('aria-pressed', String(active));
+        });
         savePrefs();
         render();
       };
@@ -1294,18 +1341,21 @@ function afterRender() {
 }
 
 /* ---------- meta / picker ---------- */
+function rememberAccount(id) {
+  state.account = id;
+  try { localStorage.setItem('jd_account', id); } catch (err) { /* раздел остаётся рабочим без записи предпочтения */ }
+}
+
 async function loadMeta() {
   state.meta = await api('/api/meta');
   const acct = state.meta.account;
-  state.account = acct.id;
-  localStorage.setItem('jd_account', acct.id);
+  rememberAccount(acct.id);
   const select = $('#account-select');
   select.innerHTML = (state.meta.accounts || [{ id: acct.id, label: acct.name }])
     .map((a) => `<option value="${esc(a.id)}" ${a.id === acct.id ? 'selected' : ''}>${esc(a.label || a.name || a.id)}</option>`)
     .join('');
   select.onchange = async () => {
-    state.account = select.value;
-    localStorage.setItem('jd_account', select.value);
+    rememberAccount(select.value);
     state.selected.clear();
     state.all = true;
     await loadMeta();
@@ -1323,57 +1373,73 @@ async function loadMeta() {
   buildPicker();
 }
 
+// Только применённый фильтр живёт в state и попадает в запросы и настройки.
+let pickerDraft = null;
+
 function buildPicker() {
+  if (pickerDraft) closePicker(false);
   const list = $('#picker-list');
   const camps = state.meta.campaigns;
   list.innerHTML = camps.map((c) => {
     const name = c.name || c.campaign_id;
     return `
-    <div class="picker-item" data-search="${esc(`${name}\u0000${c.campaign_id}\u0000${c.state || ''}`.toLowerCase())}">
-      <label class="picker-pick"><input type="checkbox" value="${esc(c.campaign_id)}" ${state.all || state.selected.has(c.campaign_id) ? 'checked' : ''} ${state.all ? 'disabled' : ''}>
+    <div class="picker-item" data-search="${esc(`${name}\n${c.campaign_id}\n${c.state || ''}`.toLowerCase())}">
+      <label class="picker-pick"><input type="checkbox" value="${esc(c.campaign_id)}">
       <span class="nm" title="${esc(name)}">${esc(name)}</span>
       <span class="id">${esc(c.state || '')}</span></label>
-      <button type="button" class="link-btn picker-only" value="${esc(c.campaign_id)}" aria-label="Показать только ${esc(name)}">Только эта</button>
+      <button type="button" class="link-btn picker-only" value="${esc(c.campaign_id)}" aria-label="Только эта: ${esc(name)}">Только эта</button>
     </div>`;
   }).join('');
-  list.onclick = (e) => {
-    const only = e.target.closest('.picker-only');
-    if (!only) return;
-    state.all = false;
-    state.selected = new Set([only.value]);
-    buildPicker();
-    closePicker();
-    savePrefs();
-    render();
-  };
-  $$('#picker-list input').forEach((cb) => {
-    cb.onchange = () => {
-      if (cb.checked) state.selected.add(cb.value); else state.selected.delete(cb.value);
-      state.pages = {};
-      updatePickerLabel();
-    };
+  $('#picker-label').textContent = pickerCaption(state);
+}
+
+function pickerCaption({all, selected}, inPanel = false) {
+  const camps = state.meta.campaigns;
+  const total = fmtInt(camps.length);
+  if (all) return inPanel ? `Все кампании (${total})` : 'Все кампании';
+  const names = [...selected].slice(0, 2).map(id =>
+    camps.find(c => String(c.campaign_id) === String(id))?.name || String(id));
+  if (!inPanel && selected.size === 1) return names[0];
+  const more = selected.size > names.length ? `, ещё ${fmtInt(selected.size - names.length)}` : '';
+  return `${inPanel ? 'Выбрано ' : ''}${fmtInt(selected.size)} из ${total}${names.length ? ' · ' + names.join(', ') + more : ''}`;
+}
+
+function syncPickerDraft() {
+  $('#picker-all').checked = pickerDraft.all;
+  $$('#picker-list input').forEach(cb => {
+    cb.checked = !pickerDraft.all && pickerDraft.selected.has(cb.value);
   });
-  $('#picker-all').checked = state.all;
-  applyPickerSearch($('#picker-search').value || '');
-  updatePickerLabel();
+  $('#picker-count').textContent = pickerCaption(pickerDraft, true);
 }
 
-function closePicker() {
-  const panel = $('#picker-panel');
-  panel.classList.remove('open');
+function openPicker() {
+  if (!state.meta) return;
+  pickerDraft = {all: state.all, selected: new Set(state.all ? [] : Array.from(state.selected, String))};
+  const search = $('#picker-search');
+  search.value = '';
+  applyPickerSearch('');
+  syncPickerDraft();
+  $('#picker-panel').classList.add('open');
+  $('#picker-btn').setAttribute('aria-expanded', 'true');
+  $('#picker-list').scrollTop = 0;
+  search.focus({preventScroll: true});
+}
+
+function closePicker(restoreFocus = true) {
+  pickerDraft = null;
+  $('#picker-panel').classList.remove('open');
   $('#picker-btn').setAttribute('aria-expanded', 'false');
-  $('#picker-btn').focus();
+  if (restoreFocus) $('#picker-btn').focus({preventScroll: true});
 }
 
-function updatePickerLabel() {
-  const total = state.meta ? state.meta.campaigns.length : 0;
-  $('#picker-label').textContent = state.all ? 'Все кампании'
-    : (state.selected.size === 1 ? (state.meta.campaigns.find((c) => c.campaign_id === [...state.selected][0])?.name || '1 кампания')
-      : `${state.selected.size} из ${total}`);
-  const count = $('#picker-count');
-  if (count) count.textContent = state.all
-    ? `Все кампании (${fmtInt(total)})`
-    : `Выбрано ${fmtInt(state.selected.size)} из ${fmtInt(total)}`;
+function commitPicker(all, selected) {
+  state.all = all;
+  state.selected = selected;
+  state.pages = {};
+  $('#picker-label').textContent = pickerCaption(state);
+  closePicker();
+  savePrefs();
+  render();
 }
 
 /* Видимые строки списка — те, что прошли поиск: по ним работает «Выбрать найденные». */
@@ -1398,7 +1464,26 @@ function applyPickerSearch(query) {
 
 /* ---------- bindings ---------- */
 function bindChrome() {
-  $$('#nav button').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
+  const toggleNav = $('#nav-toggle');
+  const side = $('.side');
+  const compact = window.matchMedia('(max-width: 900px)');
+  const setMenu = (open) => {
+    side.classList.toggle('nav-open', open);
+    toggleNav.setAttribute('aria-expanded', String(open));
+  };
+  const menuOpen = () => side.classList.contains('nav-open');
+  toggleNav.onclick = () => setMenu(!menuOpen());
+  compact.addEventListener('change', () => setMenu(false));
+  document.addEventListener('click', e => { if (menuOpen() && !side.contains(e.target)) setMenu(false); });
+  document.addEventListener('focusin', e => { if (menuOpen() && !side.contains(e.target)) setMenu(false); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !menuOpen()) return;
+    e.preventDefault(); setMenu(false); toggleNav.focus();
+  });
+  $$('#nav button').forEach(b => { b.onclick = () => {
+    setView(b.dataset.view);
+    if (compact.matches) { setMenu(false); $('#view-title').focus(); }
+  }; });
   $$('#presets button').forEach((b) => {
     b.onclick = () => { setPeriod(b.dataset.preset); if (b.dataset.preset === 'custom') $('#date-start').focus(); render(); };
   });
@@ -1427,48 +1512,45 @@ function bindChrome() {
     };
   }
 
-  const panel = $('#picker-panel');
-  $('#picker-btn').onclick = (e) => {
-    e.stopPropagation();
-    const open = panel.classList.toggle('open');
-    $('#picker-btn').setAttribute('aria-expanded', String(open));
-    if (open) $('#picker-search').focus();
-  };
-  panel.onclick = (e) => e.stopPropagation();
-  document.addEventListener('click', () => panel.classList.remove('open'));
+  $('#picker-btn').onclick = () => pickerDraft ? closePicker() : openPicker();
+  document.addEventListener('click', (e) => {
+    if (pickerDraft && !$('#picker').contains(e.target)) closePicker(false);
+  }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && panel.classList.contains('open')) closePicker();
+    if (e.key === 'Escape' && pickerDraft) {
+      e.preventDefault();
+      closePicker();
+    }
   });
+  const list = $('#picker-list');
+  list.onclick = (e) => {
+    const only = e.target.closest('.picker-only');
+    if (only) commitPicker(false, new Set([only.value]));
+  };
+  list.onchange = (e) => {
+    const cb = e.target;
+    if (!pickerDraft || !cb.matches('input[type="checkbox"]')) return;
+    pickerDraft.all = false;
+    if (cb.checked) pickerDraft.selected.add(cb.value); else pickerDraft.selected.delete(cb.value);
+    syncPickerDraft();
+  };
   $('#picker-all').onchange = (e) => {
-    state.all = e.target.checked;
-    if (state.all) state.selected.clear();
-    buildPicker();
-    savePrefs();
+    pickerDraft = {all: e.target.checked, selected: new Set()};
+    syncPickerDraft();
   };
   $('#picker-found').onclick = () => {
-    const ids = pickerVisible().map((el) => el.querySelector('input')?.value).filter(Boolean);
+    const ids = pickerVisible().map(el => el.querySelector('input').value);
     if (!ids.length) return;
-    state.all = false;
-    state.selected = new Set(ids);
-    state.pages = {};
-    buildPicker();
-    $('#picker-all').checked = false;
-    savePrefs();
+    pickerDraft = {all: false, selected: new Set(ids)};
+    syncPickerDraft();
   };
-  $('#picker-clear').onclick = () => {
-    state.all = true;
-    state.selected.clear();
-    state.pages = {};
-    $('#picker-all').checked = true;
-    buildPicker();
-    savePrefs();
-    render();
-  };
-  $('#picker-apply').onclick = () => { closePicker(); savePrefs(); render(); };
+  $('#picker-clear').onclick = () => commitPicker(true, new Set());
+  $('#picker-apply').onclick = () => commitPicker(pickerDraft.all, pickerDraft.selected);
   $('#picker-search').oninput = (e) => applyPickerSearch(e.target.value);
   window.matchMedia('(max-width: 820px)').addEventListener('change', () => {
     applyFiltersVisibility();
-    render();
+    // До входа первичная загрузка ещё ждёт форму; второй запрос не нужен.
+    if (state.meta) render();
   });
   window.addEventListener('resize', () => {
     if (state.view === 'overview') {
@@ -1486,9 +1568,12 @@ function bindChrome() {
 }
 
 async function boot() {
+  try { state.account = localStorage.getItem('jd_account') || null; } catch (err) { /* необязательная настройка */ }
   bindChrome();
   const prefs = loadPrefs();
+  const hasStaticKdp = Boolean(window.J_STATIC && window.LocalAPI);
   state.view = prefs.view && TITLES[prefs.view] ? prefs.view : 'overview';
+  if (state.view === 'kdp' && !hasStaticKdp) state.view = 'overview';
   state.preset = prefs.preset || '7';
   state.status = prefs.status || '';
   state.status && ($('#status-filter').value = state.status);
@@ -1542,7 +1627,7 @@ async function boot() {
     setView(state.view);
     // Вкладка KDP нужна только кабинету с подключённой таблицей продаж.
     try {
-      const k = await api('/api/kdp?start=' + state.start + '&end=' + state.end);
+      const k = hasStaticKdp ? await api('/api/kdp?start=' + state.start + '&end=' + state.end) : null;
       if (k && k.available) {
         const nav = $('#nav-kdp');
         if (nav) nav.classList.remove('hidden');

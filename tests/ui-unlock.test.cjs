@@ -59,7 +59,7 @@ function harness(cfg, savedKey) {
   if (savedKey) sessionStorage.setItem('jd_key', savedKey);
   const ctx = vm.createContext({
     window: {J_STATIC: {dataUrl: 'data.enc.json', encrypted: true}},
-    fetch: async () => ({json: async () => cfg}),
+    fetch: async () => ({ok:true, json: async () => cfg}),
     document: doc, sessionStorage, localStorage, crypto, Date: FakeDate,
     atob: (v) => Buffer.from(v, 'base64').toString('binary'),
     btoa: (v) => Buffer.from(v, 'binary').toString('base64'),
