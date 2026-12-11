@@ -7,7 +7,8 @@ from typing import Any
 
 METRICS = ("impressions", "clicks", "spend", "orders", "sales", "units")
 
-# Как эти размещения называются в кабинете Amazon Ads.
+# Как эти размещения называются в кабинете Amazon Ads. «Другие размещения»
+# (OTHER) — отдельная позиция кабинета со своим множителем, а не Rest of Search.
 PLACEMENT_LABELS = {
     "TOP OF SEARCH ON-AMAZON": "Top of Search",
     "TOP OF SEARCH OFF-AMAZON": "Top of Search",
@@ -17,8 +18,8 @@ PLACEMENT_LABELS = {
     "DETAIL PAGE OFF-AMAZON": "Product page",
     "PRODUCT_PAGES": "Product page",
     "PRODUCT PAGE": "Product page",
-    "OTHER ON-AMAZON": "Rest of Search",
-    "OTHER OFF-AMAZON": "Rest of Search",
+    "OTHER ON-AMAZON": "Другие размещения",
+    "OTHER OFF-AMAZON": "Другие размещения",
     "TOP_OF_SEARCH": "Top of Search",
     "REST_OF_SEARCH": "Rest of Search",
 }
@@ -69,6 +70,28 @@ def _ratio(numerator: float, denominator: float) -> float | None:
     return round(numerator / denominator, 6) if denominator else None
 
 
+def _money_ok(conn: sqlite3.Connection, table: str, start: str, end: str,
+              campaigns: list[str] | None) -> bool:
+    """Деньги в окне можно суммировать, только если валюта ровно одна и это USD.
+
+    Тот же критерий, что у статики (local.js, fact_currencies): смотрим только
+    непустые значения currency; пустой список или вторая валюта — считать нельзя.
+    Факт-таблицы всех разрезов имеют колонку campaign_id, у таблицы без колонки
+    currency проверять нечего.
+    """
+    columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    if "currency" not in columns:
+        return True
+    where, params = _camp_filter(campaigns, "campaign_id")
+    found = [r[0] for r in conn.execute(
+        f"""SELECT DISTINCT UPPER(TRIM(currency)) FROM {table}
+            WHERE date BETWEEN ? AND ? AND currency IS NOT NULL
+              AND TRIM(COALESCE(currency, '')) <> '' {where}""",
+        [start, end, *params],
+    )]
+    return found == ["USD"]
+
+
 def missing_ranges(start: str, end: str, dates) -> list[list[str]]:
     """Непрерывные отрезки дней внутри периода, за которые в базе нет строк фактов."""
     have = set(dates)
@@ -88,19 +111,23 @@ def missing_ranges(start: str, end: str, dates) -> list[list[str]]:
     return out
 
 
-def with_ratios(row: dict[str, Any]) -> dict[str, Any]:
+def with_ratios(row: dict[str, Any], money_ok: bool = True) -> dict[str, Any]:
     clicks = row.get("clicks") or 0
     impressions = row.get("impressions") or 0
     spend = row.get("spend") or 0
     sales = row.get("sales") or 0
     orders = row.get("orders") or 0
     row["ctr"] = round(clicks / impressions * 100, 3) if impressions else None
-    row["cpc"] = round(spend / clicks, 4) if clicks else None
-    row["cpa"] = round(spend / orders, 2) if orders else None
-    row["acos"] = round(spend / sales * 100, 2) if sales else None
-    row["roas"] = round(sales / spend, 3) if spend else None
+    row["cpc"] = round(spend / clicks, 4) if clicks and money_ok else None
+    row["cpa"] = round(spend / orders, 2) if orders and money_ok else None
+    row["acos"] = round(spend / sales * 100, 2) if sales and money_ok else None
+    row["roas"] = round(sales / spend, 3) if spend and money_ok else None
     row["cvr"] = round(orders / clicks * 100, 2) if clicks else None
-    row["aov"] = round(sales / orders, 2) if orders else None
+    row["aov"] = round(sales / orders, 2) if orders and money_ok else None
+    if not money_ok:
+        # Сумма смешанных валют — не число, а порча данных: отдаём «нет данных».
+        row["spend"] = None
+        row["sales"] = None
     return row
 
 
@@ -119,12 +146,15 @@ def _totals(conn: sqlite3.Connection, table: str, start: str, end: str,
 
 def overview(conn: sqlite3.Connection, start: str, end: str,
              campaigns: list[str] | None, grain: str = "day") -> dict[str, Any]:
-    current = with_ratios(_totals(conn, "fact_campaign_day", start, end, campaigns))
+    money_ok = _money_ok(conn, "fact_campaign_day", start, end, campaigns)
+    current = with_ratios(_totals(conn, "fact_campaign_day", start, end, campaigns), money_ok=money_ok)
     length = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
     prev_end = date.fromisoformat(start) - timedelta(days=1)
     prev_start = prev_end - timedelta(days=length - 1)
     previous = with_ratios(
-        _totals(conn, "fact_campaign_day", prev_start.isoformat(), prev_end.isoformat(), campaigns)
+        _totals(conn, "fact_campaign_day", prev_start.isoformat(), prev_end.isoformat(), campaigns),
+        money_ok=_money_ok(conn, "fact_campaign_day", prev_start.isoformat(),
+                           prev_end.isoformat(), campaigns),
     )
 
     where, params = _camp_filter(campaigns)
@@ -142,7 +172,7 @@ def overview(conn: sqlite3.Connection, start: str, end: str,
             GROUP BY bucket ORDER BY bucket""",
         [start, end, *params],
     ).fetchall()
-    series = [with_ratios(dict(r)) for r in series_rows]
+    series = [with_ratios(dict(r), money_ok=money_ok) for r in series_rows]
 
     top = conn.execute(
         f"""SELECT f.campaign_id,
@@ -155,7 +185,7 @@ def overview(conn: sqlite3.Connection, start: str, end: str,
             GROUP BY f.campaign_id ORDER BY spend DESC""",
         [start, end, *params],
     ).fetchall()
-    top_rows = [with_ratios(dict(r)) for r in top]
+    top_rows = [with_ratios(dict(r), money_ok=money_ok) for r in top]
 
     coverage = conn.execute(
         "SELECT MIN(date), MAX(date), COUNT(DISTINCT date) FROM fact_campaign_day"
@@ -205,7 +235,8 @@ def campaigns(conn: sqlite3.Connection, start: str, end: str,
             ORDER BY COALESCE(f.spend,0) DESC, c.name""",
         [start, end, *params],
     ).fetchall()
-    return [with_ratios(dict(r)) for r in rows]
+    money_ok = _money_ok(conn, "fact_campaign_day", start, end, campaigns_filter)
+    return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
 
 
 def targets(conn: sqlite3.Connection, start: str, end: str,
@@ -258,7 +289,8 @@ def targets(conn: sqlite3.Connection, start: str, end: str,
             """,
         [start, end, *params],
     ).fetchall()
-    result = [with_ratios(dict(r)) for r in rows]
+    money_ok = _money_ok(conn, "fact_target_day", start, end, campaigns_filter)
+    result = [with_ratios(dict(r), money_ok=money_ok) for r in rows]
     for row in result:
         row["targeting_raw"] = row["targeting"]
         row["targeting"] = targeting_label(row["targeting"])
@@ -296,7 +328,8 @@ def search_terms(conn: sqlite3.Connection, start: str, end: str,
             ORDER BY spend DESC LIMIT {int(limit)}""",
         [start, end, *params],
     ).fetchall()
-    return [with_ratios(dict(r)) for r in rows]
+    money_ok = _money_ok(conn, "fact_searchterm_day", start, end, campaigns_filter)
+    return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
 
 
 def placements(conn: sqlite3.Connection, start: str, end: str,
@@ -313,21 +346,29 @@ def placements(conn: sqlite3.Connection, start: str, end: str,
     ).fetchall()
 
     # On-Amazon и Off-Amazon одного размещения — одна строка в кабинете.
+    # Метрики копим с нуля: стартовый слот не должен уже содержать первую строку,
+    # иначе она учтётся дважды (раньше расход «Other» был ровно вдвое больше SQL).
     merged: dict[tuple[str, str], dict] = {}
     for raw in rows:
         row = dict(raw)
         raw_value = row.pop("placement") or "Не определено"
         label = placement_label(raw_value)
         key = (row["campaign_id"], label)
-        slot = merged.setdefault(key, {**row, "placement": label, "placement_raws": set()})
+        if key not in merged:
+            slot = {**row, "placement": label, "placement_raws": set()}
+            for metric in METRICS:
+                slot[metric] = 0
+            merged[key] = slot
+        slot = merged[key]
         slot["placement_raws"].add(raw_value)
         for metric in METRICS:
             slot[metric] = (slot.get(metric) or 0) + (row.get(metric) or 0)
     output = []
+    money_ok = _money_ok(conn, "fact_placement_day", start, end, campaigns_filter)
     for slot in merged.values():
         slot["placement_raws"] = ", ".join(sorted(slot["placement_raws"]))
-        output.append(with_ratios(slot))
-    output.sort(key=lambda r: r["spend"], reverse=True)
+        output.append(with_ratios(slot, money_ok=money_ok))
+    output.sort(key=lambda r: r["spend"] or 0, reverse=True)
     return output
 
 
@@ -336,15 +377,19 @@ def products(conn: sqlite3.Connection, start: str, end: str,
     where, params = _camp_filter(campaigns_filter)
     rows = conn.execute(
         f"""SELECT f.asin, f.marketplace, f.campaign_id, COALESCE(c.name, '') campaign_name,
+                   (SELECT a.product_name FROM dim_ad a WHERE a.asin = f.asin
+                     AND TRIM(COALESCE(a.product_name, '')) NOT IN ('', '-1')
+                    ORDER BY a.updated_at DESC, a.product_name LIMIT 1) product_name,
                    SUM(f.impressions) impressions, SUM(f.clicks) clicks,
                    SUM(f.spend) spend, SUM(f.orders) orders, SUM(f.sales) sales, SUM(f.units) units
             FROM fact_product_day f LEFT JOIN dim_campaign c ON c.campaign_id = f.campaign_id
             WHERE f.date BETWEEN ? AND ? {where.replace('campaign_id', 'f.campaign_id')}
-            GROUP BY f.asin, f.marketplace, f.campaign_id, c.name
+            GROUP BY f.asin, f.marketplace, f.campaign_id, c.name, product_name
             ORDER BY spend DESC""",
         [start, end, *params],
     ).fetchall()
-    return [with_ratios(dict(r)) for r in rows]
+    money_ok = _money_ok(conn, "fact_product_day", start, end, campaigns_filter)
+    return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
 
 
 # Типы сущностей журнала, которые живут в dim_target: Amazon отдаёт ключи как

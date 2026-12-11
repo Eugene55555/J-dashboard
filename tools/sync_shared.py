@@ -56,6 +56,8 @@ SHARED = (
     "tests/finance-audit.test.cjs",
     "tests/test_kdp_audit_import.py",
     "tests/ui.test.cjs",
+    "tests/ui-changes.test.cjs",
+    "tests/test_currency_guard.py",
     "tools/fix_negative_levels.py",
     "tools/sync_shared.py",
 )

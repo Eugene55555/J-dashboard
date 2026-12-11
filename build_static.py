@@ -156,6 +156,12 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
         SELECT target_id, campaign_id, ad_group_id, kind, targeting, match_type, is_negative,
                negative_level, state, bid, effective_bid, serving_status, created_at, updated_at
         FROM dim_target""")
+    # Названия рекламируемых товаров из отчёта (dim_ad.product_name): fallback,
+    # когда книги нет в KDP-каталоге. Пустые и мусорные значения не выгружаем.
+    products_meta = [r for r in rows(conn, """
+        SELECT asin, MAX(product_name) name FROM dim_ad
+        WHERE TRIM(COALESCE(product_name, '')) NOT IN ('', '-1')
+        GROUP BY asin""") if r["name"]]
 
     facts = {}
     facts["campaign_day"] = [list(r) for r in conn.execute("""
@@ -223,6 +229,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
         "campaigns": campaigns,
         "adgroups": adgroups,
         "targets": targets,
+        "products": products_meta,
         "facts": facts,
         "changes": changes,
         "coverage": coverage,

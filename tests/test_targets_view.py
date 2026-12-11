@@ -129,6 +129,22 @@ class JournalFilterTest(Base):
         self.assertEqual(rows[0]['campaign_name'], 'Blue')
         self.assertEqual(rows[0]['entity_label'], 'Text k1')
 
+    def test_entity_filter_reaches_every_type_shown_in_the_dropdown(self):
+        # Фильтр «Объекты» обязан находить все типы, которые есть в базе, включая
+        # TARGET/AD и негативные таргеты: раньше дропдаун их не предлагал вовсе.
+        present = ['CAMPAIGN', 'AD_GROUP', 'AD', 'KEYWORD', 'PRODUCT_TARGETING', 'TARGET',
+                   'NEGATIVE_KEYWORD', 'NEGATIVE_TARGET',
+                   'CAMPAIGN_NEGATIVE_KEYWORD', 'CAMPAIGN_NEGATIVE_TARGET']
+        for i, entity in enumerate(present):
+            self.db.execute("""INSERT INTO changes(change_id,entity_id,entity_type,field,campaign_id,
+                                  change_date,change_ts,source) VALUES (?,?,?,?, 'c1',
+                                  '2026-11-21','2026-11-21T08:00:00+00:00','AMAZON_HISTORY')""",
+                            (f'e{i}', f'id-{i}', entity, 'STATUS'))
+        for entity in present:
+            rows = queries.changes(self.db, '2026-11-01', '2026-11-30', ['c1'], entity_type=entity)
+            self.assertEqual(len(rows), 1, f'{entity}: одно событие по фильтру')
+            self.assertEqual(rows[0]['entity_type'], entity)
+
 
 if __name__ == '__main__':
     unittest.main()

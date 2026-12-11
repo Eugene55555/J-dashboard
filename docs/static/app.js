@@ -18,6 +18,7 @@ const state = {
   targetIdle: false,
   changeGroup: '',
   changeEntity: '',
+  changesShown: 0,
   chartDataOpen: false,
 };
 
@@ -128,9 +129,15 @@ function query() {
 const ACOS_BAD_PCT = 40;
 const ACOS_GOOD_PCT = 20;
 
+// Журнал «Изменений»: сколько карточек рисуем за раз. Фильтры, поиск и
+// группировка по датам работают по всему набору — лимит только на отрисовку,
+// иначе пресет «За все время» рендерит тысячи карточек одним куском.
+const CHANGES_CHUNK = 200;
+
 /* ---------- каркас ---------- */
 function setPeriod(preset) {
   state.preset = preset;
+  state.changesShown = 0;
   setDateError('');
   const today = state.today || todayISO();
   if (preset === 'month') { state.start = monthStart(today); state.end = today; }
@@ -591,9 +598,13 @@ const STATUS_LABEL = { ok: 'в цели', warn: 'почти у порога', ba
 const EFFECT_WINDOW_DAYS = 7;
 
 // Эффект правки: 7 дней до и 7 дней после, сравнение только по дням с данными.
+// Блок скрываем, когда с обеих сторон сравнивать нечего (ни расхода, ни продаж,
+// ни роялти) — иначе журнал на «За все время» забит карточками «— → —».
 function effectHtml(effect) {
   if (!effect) return '';
   const { before, after } = effect;
+  const sideEmpty = (s) => !s.spend && !s.sales && !s.royalty;
+  if (sideEmpty(before) && sideEmpty(after)) return '';
   const money = (v) => (v == null ? '—' : '$' + fmtMoney(v));
   const arrow = (a, b, betterUp) => {
     if (a == null || b == null) return '<span class="val">—</span>';
@@ -1031,7 +1042,21 @@ views.products = async () => {
   const maxSpend = Math.max(...rows.map((r) => r.spend || 0), 1);
   const withRoyalty = rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
   const cols = [
-        { key: 'asin', label: 'ASIN', left: true, render: (r) => amazonUrl(r.asin) ? `<a class="mono" style="color:#cfe3ff" href="${amazonUrl(r.asin)}" target="_blank" rel="noopener">${esc(r.asin)}</a>` : `<span class="mono" style="color:#cfe3ff">${esc(r.asin)}</span>` },
+        { key: 'asin', label: 'ASIN', left: true, render: (r) => {
+          // Название книги: KDP-каталог приоритетен, имя из отчёта Amazon — fallback.
+          // Если источники расходятся, имя отчёта — в подсказке.
+          const kdpTitle = r.title || null;
+          const reportName = r.product_name || null;
+          const name = kdpTitle || reportName;
+          if (!name) return amazonUrl(r.asin)
+            ? `<a class="mono" style="color:#cfe3ff" href="${amazonUrl(r.asin)}" target="_blank" rel="noopener">${esc(r.asin)}</a>`
+            : `<span class="mono" style="color:#cfe3ff">${esc(r.asin)}</span>`;
+          const tip = kdpTitle && reportName && kdpTitle !== reportName ? ` title="${esc(reportName)}"` : '';
+          const label = amazonUrl(r.asin)
+            ? `<a style="color:#cfe3ff" href="${amazonUrl(r.asin)}" target="_blank" rel="noopener"${tip}>${esc(name)}</a>`
+            : `<span${tip}>${esc(name)}</span>`;
+          return `<div class="nm">${label}</div><div class="mono"><span class="mono" style="color:#cfe3ff">${esc(r.asin)}</span></div>`;
+        } },
         { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => `<span style="color:var(--muted);display:inline-block;max-width:230px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom" title="${esc(r.campaign_id)}">${esc(r.campaign_name || r.campaign_id)}</span>` },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
@@ -1069,13 +1094,7 @@ views.changes = async () => {
   const groups = {};
   rows.forEach((r) => { (groups[r.change_date] ||= []).push(r); });
 
-  const html = Object.entries(groups).map(([day, items]) => `
-    <div style="margin-top:18px">
-      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
-        <span style="font-weight:650">${esc(day)}</span><span class="pill">${items.length}</span>
-        <span style="flex:1;height:1px;background:var(--line-soft)"></span>
-      </div>
-      <div class="timeline">${items.map((r) => `
+  const card = (r) => `
         <div class="chg">
           <div class="when"><b>${esc((r.change_ts || '').slice(11, 19) || '—')}</b>${r.date_precision === 'EXACT_TS' ? 'UTC' : 'снимок'}</div>
           <div class="type"><span class="tag">${esc(typeLabel(r.entity_type))}</span></div>
@@ -1087,13 +1106,42 @@ views.changes = async () => {
           </div>
           <div class="src">${esc(srcLabel[r.source] || r.source || '')}${r.actor && r.actor !== 'UNKNOWN' ? ' · ' + esc(r.actor) : ''}</div>
           ${effectHtml(r.effect)}
-        </div>`).join('')}</div>
-    </div>`).join('');
+        </div>`;
+
+  // Рендерим порциями: дни идут в порядке убывания (так отсортирован ответ),
+  // внутри дня берём столько событий, сколько осталось до лимита. Фильтры и
+  // поиск отработали по всем строкам — режем только отрисовку.
+  const shown = Math.max(CHANGES_CHUNK, state.changesShown || 0);
+  let rendered = 0;
+  const html = Object.entries(groups).map(([day, items]) => {
+    if (rendered >= shown) return '';
+    const take = items.slice(0, shown - rendered);
+    rendered += take.length;
+    return `
+    <div style="margin-top:18px">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+        <span style="font-weight:650">${esc(day)}</span><span class="pill">${items.length}</span>
+        <span style="flex:1;height:1px;background:var(--line-soft)"></span>
+      </div>
+      <div class="timeline">${take.map(card).join('')}</div>
+    </div>`;
+  }).join('');
 
   const groupOptions = [['', 'Что менялось: всё'], ['status', 'статусы'], ['bid', 'ставки'],
     ['budget', 'бюджеты'], ['placement', 'надбавки размещений'], ['name', 'названия'], ['created', 'создание объектов']];
   const entityOptions = [['', 'Объекты: все'], ['CAMPAIGN', 'кампании'], ['AD_GROUP', 'группы'],
-    ['KEYWORD', 'ключи'], ['PRODUCT_TARGETING', 'таргеты'], ['NEGATIVE_KEYWORD', 'минус-ключи']];
+    ['AD', 'объявления'], ['KEYWORD', 'ключи'], ['PRODUCT_TARGETING', 'таргеты'],
+    ['TARGET', 'таргеты · снимки'], ['NEGATIVE_KEYWORD', 'минус-ключи'],
+    ['NEGATIVE_TARGET', 'минус-таргеты'], ['CAMPAIGN_NEGATIVE_KEYWORD', 'минус-ключи кампаний'],
+    ['CAMPAIGN_NEGATIVE_TARGET', 'минус-таргеты кампаний']];
+
+  // Честная подпись: сколько из найденных событий нарисовано и сколько ещё осталось.
+  const remain = rows.length - rendered;
+  const footer = rows.length && remain > 0 ? `
+        <div class="page-tools" aria-label="Показанная часть журнала">
+          <span>Показано ${fmtInt(rendered)} из ${fmtInt(rows.length)} · осталось ${fmtInt(remain)}</span>
+          <button type="button" class="btn" id="chg-more">Показать ещё ${fmtInt(Math.min(CHANGES_CHUNK, remain))}</button>
+        </div>` : '';
 
   return `
     <div class="card" style="margin-top:16px">
@@ -1108,7 +1156,7 @@ views.changes = async () => {
         <span class="pill">${fmtInt(rows.length)} ${plural(rows.length, ['событие', 'события', 'событий'])}</span>
       </div>
       <div class="card-body">
-        ${rows.length ? html : `<div class="empty"><b>За выбранный период изменений нет</b>
+        ${rows.length ? footer + html : `<div class="empty"><b>За выбранный период изменений нет</b>
           Журнал пополняется при каждой синхронизации: история Amazon (90 дней) и сравнение снимков настроек.<br>
           ${state.changeGroup || state.changeEntity ? 'Сейчас включён фильтр: ' + esc([groupOptions.find(([v]) => v === state.changeGroup)?.[1], entityOptions.find(([v]) => v === state.changeEntity)?.[1]].filter(Boolean).join(' · ')) + '.<br>' : ''}
           ${state.preset === 'all' ? '' : 'Возможно, события есть за более широкий период.'}
@@ -1278,12 +1326,13 @@ async function render(searchInput = null) {
 }
 
 let searchTimer;
-function bindSearch(selector, field) {
+function bindSearch(selector, field, extra = null) {
   const input = $(selector);
   input.oninput = () => {
     clearTimeout(searchTimer);
     state[field] = input.value;
     state.pages = {};
+    if (extra) extra();
     savePrefs();
     ++state.token;
     searchTimer = setTimeout(() => { if (input.isConnected) render(input); }, 200);
@@ -1347,11 +1396,13 @@ function afterRender() {
   if (state.view === 'changes') {
     const all = $('#chg-all');
     if (all) all.onclick = () => { setPeriod('all'); render(); };
-    bindSearch('#chg-search', 'changeSearch');
+    const more = $('#chg-more');
+    if (more) more.onclick = () => { state.changesShown += CHANGES_CHUNK; render($('#chg-search')); };
+    bindSearch('#chg-search', 'changeSearch', () => { state.changesShown = 0; });
     const group = $('#chg-group');
-    if (group) group.onchange = () => { state.changeGroup = group.value; savePrefs(); render(); };
+    if (group) group.onchange = () => { state.changeGroup = group.value; state.changesShown = 0; savePrefs(); render(); };
     const entity = $('#chg-entity');
-    if (entity) entity.onchange = () => { state.changeEntity = entity.value; savePrefs(); render(); };
+    if (entity) entity.onchange = () => { state.changeEntity = entity.value; state.changesShown = 0; savePrefs(); render(); };
   }
 
   if (['products', 'placements', 'data'].includes(state.view)) bindSorts($('#view'), render);

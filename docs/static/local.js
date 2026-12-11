@@ -892,8 +892,8 @@ window.LocalAPI = (() => {
     'DETAIL PAGE ON-AMAZON': 'Product page',
     'DETAIL PAGE OFF-AMAZON': 'Product page',
     'PRODUCT_PAGES': 'Product page',
-    'OTHER ON-AMAZON': 'Rest of Search',
-    'OTHER OFF-AMAZON': 'Rest of Search',
+    'OTHER ON-AMAZON': 'Другие размещения',
+    'OTHER OFF-AMAZON': 'Другие размещения',
     'TOP_OF_SEARCH': 'Top of Search',
     'REST_OF_SEARCH': 'Rest of Search',
   };
@@ -951,6 +951,11 @@ window.LocalAPI = (() => {
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(r);
     });
+    // Название рекламируемой книги: KDP-каталог приоритетен, имя из отчёта Amazon
+    // (dim_ad.product_name) — fallback. Оба значения отдаём в строке, подсказку
+    // с именем отчёта рисует интерфейс, когда источники расходятся.
+    const reportNames = new Map((DATA.products || []).map((p) => [p.asin, p.name]));
+    const kdpTitles = new Map((DATA.kdp?.catalog || []).map((b) => [b.asin, b.title]));
     return [...grouped.entries()].map(([, list]) => {
       const first = list[0];
       const meta = campaignMap().get(first[1]) || {};
@@ -958,6 +963,8 @@ window.LocalAPI = (() => {
       const row = ratios({
         campaign_id: first[1], campaign_name: meta.name || first[1],
         ad_group_id: first[2], ad_id: first[3], asin: first[4], marketplace: first[5],
+        product_name: reportNames.get(first[4]) || null,
+        title: kdpTitles.get(first[4]) || null,
         ...sum(list, (r) => ({ impressions: r[6], clicks: r[7], spend: r[8], orders: r[9], sales: r[10], units: r[11] })),
         ...royalty,
         ads_spend: adsSpendFromProductRows(list),

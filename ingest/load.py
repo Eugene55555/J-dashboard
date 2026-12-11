@@ -57,7 +57,20 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+    _migrate_schema(conn)
     return conn
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Идемпотентные миграции для баз, созданных до новой колонки.
+
+    CREATE TABLE IF NOT EXISTS не расширяет существующую таблицу, поэтому колонку
+    добавляем отдельно и только когда её нет. Строки не трогаем.
+    """
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(dim_ad)")}
+    if columns and "product_name" not in columns:
+        conn.execute("ALTER TABLE dim_ad ADD COLUMN product_name TEXT")
+        conn.commit()
 
 
 def _num(value: Any) -> float:
@@ -101,6 +114,7 @@ def _report_row(raw: dict[str, Any]) -> dict[str, Any]:
         "target_id": _text(raw.get("adGroupTarget.id")),
         "ad_id": _text(raw.get("ad.id")),
         "asin": _text(raw.get("advertisedProduct.id")),
+        "product_name": _text(raw.get("advertisedProduct.name")),
         "marketplace": _text(raw.get("advertisedProductMarketplace.value")),
         "targeting": _text(raw.get("targeting.value")),
         "match_type": match,
@@ -149,7 +163,40 @@ def load_activity(
     )
     conn.executemany(sql, [tuple(item[c] for c in columns) for item in grouped.values()])
     conn.commit()
+    if kind == "product_day":
+        _sync_product_names(conn, grouped.values())
     return len(grouped)
+
+
+def _sync_product_names(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> int:
+    """Имя рекламируемого товара (advertisedProduct.name) — в dim_ad.product_name.
+
+    dim_ad — снимок «последнее известное состояние»: имя относится к рекламируемому
+    товару (ASIN), а не к дню или показу, поэтому факт-таблица не место для него.
+    Заполняем только пустые и мусорные значения ('-1' — так Amazon отдаёт товар
+    без названия в отчёте); осмысленное имя не затираем — оно могло прийти из
+    более свежей выгрузки.
+    """
+    updated = 0
+    for row in rows:
+        asin = (row.get("asin") or "").strip()
+        name = (row.get("product_name") or "").strip()
+        if not asin or not name or name == "-1":
+            continue
+        known = conn.execute(
+            """SELECT 1 FROM dim_ad WHERE asin=?
+                 AND TRIM(COALESCE(product_name, '')) NOT IN ('', '-1') LIMIT 1""",
+            (asin,),
+        ).fetchone()
+        if known:
+            continue
+        updated += conn.execute(
+            """UPDATE dim_ad SET product_name=?
+                WHERE asin=? AND TRIM(COALESCE(product_name, '')) IN ('', '-1')""",
+            (name, asin),
+        ).rowcount
+    conn.commit()
+    return updated
 
 
 def _sha(*parts: str) -> str:

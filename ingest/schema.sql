@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS dim_ad (
     ad_group_id     TEXT,
     asin            TEXT,
     sku             TEXT,
+    product_name    TEXT,            -- название рекламируемого товара из отчёта (fallback к KDP-каталогу)
     state           TEXT,
     serving_status  TEXT,
     created_at      TEXT,

@@ -167,3 +167,86 @@ test('static: ставка без своего значения показыва
   assert.equal(rows[0].effective_bid, 0.75);
   assert.equal(rows[0].bid_source, 'AD_GROUP_DEFAULT');
 });
+
+test('static: Other on-Amazon — отдельное «Другие размещения», а не Rest of Search', async () => {
+  const DATA = {
+    meta:{date_min:'2026-11-01', date_max:'2026-11-30', counts:{}, targets:0, negatives:0,
+      account:{id:'eugene', name:'Eugene'}},
+    campaigns:[{campaign_id:'c1', name:'Blue', state:'ENABLED'}], adgroups:[], targets:[],
+    facts:{campaign_day:[], target_day:[], searchterm_day:[],
+      placement_day:[
+        ['2026-11-20','c1','Other on-Amazon',5,1,0.5,1,9.99,1],
+        ['2026-11-20','c1','REST OF SEARCH ON-AMAZON',5,1,0.5,0,0,0],
+        ['2026-11-20','c1','Detail Page on-Amazon',2,0,0.2,0,0,0],
+      ],
+      product_day:[]},
+    changes:[], coverage:[], runs:[],
+  };
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'}},
+    fetch:async () => ({json:async () => DATA}), Intl, URLSearchParams, URL, console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'), ctx);
+  const rows = await vm.runInContext(
+    `window.LocalAPI.handle('/api/placements?start=2026-11-01&end=2026-11-30')`, ctx);
+  const byLabel = Object.fromEntries(rows.map((r) => [r.placement, r]));
+  assert.ok(byLabel['Другие размещения'], 'Other — отдельная категория');
+  assert.equal(byLabel['Другие размещения'].placement_raws, 'Other on-Amazon',
+    'исходное значение остаётся в подсказке');
+  assert.ok(byLabel['Rest of Search'], 'настоящий Rest of Search на месте');
+  assert.ok(!byLabel['Rest of Search'].placement_raws.includes('Other'),
+    'Other не подмешан к Rest of Search');
+});
+
+test('static: в «Товарах» название книги — KDP приоритетен, отчёт — fallback', async () => {
+  const DATA = {
+    meta:{date_min:'2026-11-01', date_max:'2026-11-30', counts:{}, targets:0, negatives:0,
+      account:{id:'eugene', name:'Eugene'}},
+    campaigns:[{campaign_id:'c1', name:'Blue', state:'ENABLED'}], adgroups:[], targets:[],
+    products:[{asin:'B0REPORT01', name:'Имя из отчёта'}, {asin:'B0SAME0000', name:'Одно из двух'}],
+    kdp:{currency:'USD', catalog:[{asin:'B0KDP00001', title:'Название из KDP'},
+      {asin:'B0SAME0000', title:'Название из KDP'}], days:[]},
+    facts:{campaign_day:[], target_day:[], searchterm_day:[], placement_day:[],
+      product_day:[
+        ['2026-11-20','c1','g1','ad1','B0REPORT01','AMAZON.COM',5,1,0.5,1,9.99,1],
+        ['2026-11-20','c1','g1','ad2','B0KDP00001','AMAZON.COM',1,0,0.1,0,0,0],
+        ['2026-11-20','c1','g1','ad3','B0SAME0000','AMAZON.COM',1,0,0.1,0,0,0],
+      ]},
+    changes:[], coverage:[], runs:[],
+  };
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'}},
+    fetch:async () => ({json:async () => DATA}), Intl, URLSearchParams, URL, console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'), ctx);
+  const rows = await vm.runInContext(
+    `window.LocalAPI.handle('/api/products?start=2026-11-01&end=2026-11-30')`, ctx);
+  const byAsin = Object.fromEntries(rows.map((r) => [r.asin, r]));
+  assert.equal(byAsin.B0REPORT01.product_name, 'Имя из отчёта');
+  assert.equal(byAsin.B0REPORT01.title, null, 'в KDP-каталоге книги нет');
+  assert.equal(byAsin.B0KDP00001.title, 'Название из KDP');
+  assert.equal(byAsin.B0SAME0000.title, 'Название из KDP');
+  assert.equal(byAsin.B0SAME0000.product_name, 'Одно из двух',
+    'имя отчёта тоже доезжает — расходение покажет подсказка');
+});
+
+test('static: журнал фильтруется по TARGET, AD и негативным таргетам', async () => {
+  const changes = ['TARGET', 'AD', 'NEGATIVE_TARGET', 'CAMPAIGN_NEGATIVE_KEYWORD',
+    'CAMPAIGN_NEGATIVE_TARGET'].map((entity_type, i) => ({
+    change_id:'c'+i, change_date:'2026-11-21', change_ts:'2026-11-21T08:00:00+00:00',
+    entity_type, entity_id:'e'+i, entity_label:'obj'+i, campaign_id:'c1',
+    field:'STATUS', old_value:'1', new_value:'2', source:'AMAZON_HISTORY',
+  }));
+  const DATA = {
+    meta:{date_min:'2026-11-01', date_max:'2026-11-30', counts:{}, targets:0, negatives:0,
+      account:{id:'eugene', name:'Eugene'}},
+    campaigns:[{campaign_id:'c1', name:'Blue', state:'ENABLED'}], adgroups:[], targets:[],
+    facts:{campaign_day:[], target_day:[]}, changes, coverage:[], runs:[],
+  };
+  const ctx = vm.createContext({window:{J_STATIC:{dataUrl:'data.json'}},
+    fetch:async () => ({json:async () => DATA}), Intl, URLSearchParams, URL, console});
+  vm.runInContext(readFileSync(require.resolve('../app/static/local.js'),'utf8'), ctx);
+  for (const entity of ['TARGET', 'AD', 'NEGATIVE_TARGET', 'CAMPAIGN_NEGATIVE_KEYWORD',
+                        'CAMPAIGN_NEGATIVE_TARGET']) {
+    const rows = await vm.runInContext(
+      `window.LocalAPI.handle('/api/changes?start=2026-11-01&end=2026-11-30&entity=${entity}')`, ctx);
+    assert.equal(rows.length, 1, `${entity}: одно событие по фильтру`);
+    assert.equal(rows[0].entity_type, entity);
+  }
+});
