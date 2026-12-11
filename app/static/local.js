@@ -275,6 +275,53 @@ window.LocalAPI = (() => {
 
   function inWindow(date, start, end) { return date >= start && date <= end; }
 
+  // Окно сравнения той же длины, что и выбранное, но перед ним (как на сервере).
+  function previousWindow(start, end) {
+    const first = parseDate(start).getTime(), last = parseDate(end).getTime();
+    const span = Math.round((last - first) / 86400000) + 1;
+    const prevLast = new Date(first - 86400000);
+    const prevFirst = new Date(prevLast.getTime() - (span - 1) * 86400000);
+    return { start: prevFirst.toISOString().slice(0, 10), end: prevLast.toISOString().slice(0, 10) };
+  }
+
+  // Ключ строки факта → её метрики за окно. Ключ собирает вызывающий: разрез
+  // кампаний сравнивается по кампании, ключи и цели — по объекту, термины — по термину.
+  function factIndex(facts, start, end, keyOf, picked) {
+    const index = new Map();
+    for (const r of facts || []) {
+      if (!inWindow(r[0], start, end) || (picked && !picked.has(r[1]))) continue;
+      const key = keyOf(r);
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push(r);
+    }
+    return index;
+  }
+
+  const DELTA_METRICS = ['impressions', 'clicks', 'spend', 'orders', 'sales'];
+
+  // Дельта считается так же, как на сервере: процент не берём от нуля — там, где
+  // в прошлом периоде было пусто, отдаём абсолютную разницу, а prev_has_data
+  // говорит интерфейсу, было ли с чем сравнивать.
+  function attachPrev(rows, prevIndex, keyOf, pick) {
+    for (const row of rows) {
+      const prevList = prevIndex.get(keyOf(row)) || [];
+      const prev = prevList.length ? sum(prevList, pick) : {};
+      row.prev_has_data = DELTA_METRICS.concat(['units']).some((m) => prev[m]);
+      for (const metric of DELTA_METRICS) {
+        const current = row[metric] || 0, before = prev[metric] || 0;
+        row[metric + '_prev'] = before;
+        row[metric + '_diff'] = Math.round((current - before) * 1e6) / 1e6;
+        row[metric + '_delta'] = before ? Math.round((current - before) / before * 1000) / 10 : null;
+      }
+      const prevSpend = prev.spend || 0, prevSales = prev.sales || 0;
+      row.acos_prev = prevSales ? Math.round(prevSpend / prevSales * 10000) / 100 : null;
+      row.acos_diff = row.acos != null && row.acos_prev != null
+        ? Math.round((row.acos - row.acos_prev) * 100) / 100 : null;
+    }
+    return rows;
+  }
+
+
   function pickedCampaigns(params) {
     const raw = params.get('campaigns');
     const base = raw ? new Set(raw.split(',').map((s) => s.trim()).filter(Boolean)) : null;
@@ -759,7 +806,9 @@ window.LocalAPI = (() => {
       if (!byProduct.has(r[1])) byProduct.set(r[1], []);
       byProduct.get(r[1]).push(r);
     });
-    return DATA.campaigns
+    const prev = previousWindow(start, end);
+    const before = factIndex(DATA.facts.campaign_day, prev.start, prev.end, (r) => r[1], picked);
+    const rows = DATA.campaigns
       .filter((c) => !picked || picked.has(c.campaign_id))
       .map((c) => {
         const row = ratios({ ...c, ...sum(totals.get(c.campaign_id) || [], factCampaignRow),
@@ -767,6 +816,7 @@ window.LocalAPI = (() => {
         return { ...row, ...withAdProfit(row, kdpSettings(), [c.campaign_id, 'ALL']) };
       })
       .sort((a, b) => (b.spend || 0) - (a.spend || 0));
+    return attachPrev(rows, before, (row) => row.campaign_id, factCampaignRow);
   }
 
   // Коды авто-таргетов переводим так же, как сервер (app/queries.py).
@@ -808,7 +858,10 @@ window.LocalAPI = (() => {
     });
 
     const empty = { impressions: 0, clicks: 0, spend: 0, orders: 0, sales: 0, units: 0 };
-    return DATA.targets
+    const prev = previousWindow(start, end);
+    const before = factIndex(DATA.facts.target_day, prev.start, prev.end,
+      (r) => r[1] + '|' + r[2] + '|' + r[3], picked);
+    const rows = DATA.targets
       .filter((t) => (kind === 'all' ? true : kind === 'negative' ? t.is_negative : !t.is_negative))
       .filter((t) => !picked || picked.has(t.campaign_id))
       .filter((t) => !q || (t.targeting || '').toLowerCase().includes(q) || (t.match_type || '').toLowerCase().includes(q))
@@ -836,6 +889,8 @@ window.LocalAPI = (() => {
       })
       .filter((t) => !onlyIdle || t.idle)
       .sort((a, b) => (a.is_negative - b.is_negative) || (b.spend - a.spend) || String(a.targeting).localeCompare(String(b.targeting)));
+    return attachPrev(rows, before, (row) => row.campaign_id + '|' + row.ad_group_id + '|' + row.target_id,
+      (r) => ({ impressions: r[4], clicks: r[5], spend: r[6], orders: r[7], sales: r[8], units: r[9] }));
   }
 
   /* Самое свежее событие журнала по каждому объекту — для колонки «Последнее изменение». */
@@ -872,7 +927,10 @@ window.LocalAPI = (() => {
     });
     // Тот же лимит и порядок, что у сервера (app/queries.py search_terms):
     // сверху по расходу, не больше TERMS_LIMIT строк.
-    return [...grouped.entries()].map(([, list]) => {
+    const prev = previousWindow(start, end);
+    const before = factIndex(DATA.facts.searchterm_day, prev.start, prev.end,
+      (r) => r[4] + '|' + r[1], picked);
+    const rows = [...grouped.entries()].map(([, list]) => {
       const first = list[0];
       const meta = campaignMap().get(first[1]) || {};
       return ratios({
@@ -882,6 +940,8 @@ window.LocalAPI = (() => {
         ...sum(list, (r) => ({ impressions: r[7], clicks: r[8], spend: r[9], orders: r[10], sales: r[11], units: r[12] })),
       });
     }).filter((r) => !ordersOnly || r.orders > 0).sort((a, b) => b.spend - a.spend).slice(0, TERMS_LIMIT);
+    return attachPrev(rows, before, (row) => row.search_term + '|' + row.campaign_id,
+      (r) => ({ impressions: r[7], clicks: r[8], spend: r[9], orders: r[10], sales: r[11], units: r[12] }));
   }
 
   const PLACEMENT_LABELS = {

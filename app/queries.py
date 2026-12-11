@@ -111,6 +111,63 @@ def missing_ranges(start: str, end: str, dates) -> list[list[str]]:
     return out
 
 
+DELTA_METRICS = ("impressions", "clicks", "spend", "orders", "sales")
+
+
+def previous_window(start: str, end: str) -> tuple[str, str]:
+    """Окно той же длины, что и выбранное, но перед ним.
+
+    7 дней сравниваются с предыдущими 7 днями: иначе «выросло вдвое» на разных
+    периодах означает разное.
+    """
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    span = (last - first).days + 1
+    prev_last = first - timedelta(days=1)
+    prev_first = prev_last - timedelta(days=span - 1)
+    return prev_first.isoformat(), prev_last.isoformat()
+
+
+def attach_previous(rows: list[dict[str, Any]], prev_rows, key_of,
+                    money_ok: bool = True) -> list[dict[str, Any]]:
+    """К каждой строке — метрики прошлого окна и их изменение.
+
+    Процент не считаем от нуля: там, где в прошлом периоде было пусто, честнее
+    отдать абсолютную разницу, чем «+100%» из ничего. Флаг prev_has_data
+    говорит интерфейсу, было ли вообще чем сравнивать. При запрете на деньги
+    (смешанные валюты в любом из двух окон) денежные дельты не считаются,
+    а показы, клики и заказы — считаются.
+    """
+    prev_by_key = {key_of(row): row for row in prev_rows}
+    for row in rows:
+        prev = prev_by_key.get(key_of(row)) or {}
+        row["prev_has_data"] = any((prev.get(metric) or 0) for metric in METRICS)
+        for metric in DELTA_METRICS:
+            money = metric in ("spend", "sales")
+            if money and not money_ok:
+                row[f"{metric}_prev"] = None
+                row[f"{metric}_diff"] = None
+                row[f"{metric}_delta"] = None
+                continue
+            current = row.get(metric) or 0
+            before = prev.get(metric) or 0
+            row[f"{metric}_prev"] = before
+            row[f"{metric}_diff"] = round(current - before, 6)
+            row[f"{metric}_delta"] = round((current - before) / before * 100, 1) if before else None
+        prev_spend, prev_sales = prev.get("spend") or 0, prev.get("sales") or 0
+        if money_ok:
+            row["acos_prev"] = round(prev_spend / prev_sales * 100, 2) if prev_sales else None
+            row["acos_diff"] = (round(row["acos"] - row["acos_prev"], 2)
+                                if row.get("acos") is not None and row["acos_prev"] is not None else None)
+        else:
+            row["acos_prev"] = None
+            row["acos_diff"] = None
+    return rows
+
+
+AGG_SELECT = """SUM(impressions) impressions, SUM(clicks) clicks, SUM(spend) spend,
+                SUM(orders) orders, SUM(sales) sales, SUM(units) units"""
+
+
 def with_ratios(row: dict[str, Any], money_ok: bool = True) -> dict[str, Any]:
     clicks = row.get("clicks") or 0
     impressions = row.get("impressions") or 0
@@ -236,7 +293,21 @@ def campaigns(conn: sqlite3.Connection, start: str, end: str,
         [start, end, *params],
     ).fetchall()
     money_ok = _money_ok(conn, "fact_campaign_day", start, end, campaigns_filter)
-    return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
+    result = [with_ratios(dict(r), money_ok=money_ok) for r in rows]
+    prev_start, prev_end = previous_window(start, end)
+    prev_where, prev_params = _camp_filter(campaigns_filter)
+    prev_rows = conn.execute(
+        f"""SELECT campaign_id, {AGG_SELECT} FROM fact_campaign_day
+            WHERE date BETWEEN ? AND ? {prev_where}
+            GROUP BY campaign_id""",
+        [prev_start, prev_end, *prev_params],
+    ).fetchall()
+    # Пустое прошлое окно — это «сравнивать не с чем», а не «другая валюта»:
+    # денежные дельты тогда просто равны нулю от нуля, а флаг prev_has_data снят.
+    prev_money_ok = (_money_ok(conn, "fact_campaign_day", prev_start, prev_end, campaigns_filter)
+                     if prev_rows else True)
+    return attach_previous(result, [dict(r) for r in prev_rows],
+                           lambda row: row["campaign_id"], money_ok and prev_money_ok)
 
 
 def adgroups(conn: sqlite3.Connection, start: str, end: str,
@@ -338,7 +409,21 @@ def targets(conn: sqlite3.Connection, start: str, end: str,
         row.pop("group_default_bid", None)
     if only_idle:
         result = [r for r in result if r["idle"]]
-    return result
+    prev_start, prev_end = previous_window(start, end)
+    prev_where, prev_params = _camp_filter(campaigns_filter)
+    prev_rows = conn.execute(
+        f"""SELECT campaign_id, ad_group_id, target_id, {AGG_SELECT} FROM fact_target_day
+            WHERE date BETWEEN ? AND ? {prev_where}
+            GROUP BY campaign_id, ad_group_id, target_id""",
+        [prev_start, prev_end, *prev_params],
+    ).fetchall()
+    # Пустое прошлое окно — это «сравнивать не с чем», а не «другая валюта»:
+    # денежные дельты тогда просто равны нулю от нуля, а флаг prev_has_data снят.
+    prev_money_ok = (_money_ok(conn, "fact_target_day", prev_start, prev_end, campaigns_filter)
+                     if prev_rows else True)
+    return attach_previous(result, [dict(r) for r in prev_rows],
+                           lambda row: (row["campaign_id"], row["ad_group_id"], row["target_id"]),
+                           money_ok and prev_money_ok)
 
 
 def search_terms(conn: sqlite3.Connection, start: str, end: str,
@@ -362,7 +447,22 @@ def search_terms(conn: sqlite3.Connection, start: str, end: str,
         [start, end, *params],
     ).fetchall()
     money_ok = _money_ok(conn, "fact_searchterm_day", start, end, campaigns_filter)
-    return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
+    result = [with_ratios(dict(r), money_ok=money_ok) for r in rows]
+    prev_start, prev_end = previous_window(start, end)
+    prev_where, prev_params = _camp_filter(campaigns_filter, "s.campaign_id")
+    prev_rows = conn.execute(
+        f"""SELECT s.search_term, s.campaign_id, {AGG_SELECT} FROM fact_searchterm_day s
+            WHERE s.date BETWEEN ? AND ? {prev_where}
+            GROUP BY s.search_term, s.campaign_id""",
+        [prev_start, prev_end, *prev_params],
+    ).fetchall()
+    # Пустое прошлое окно — это «сравнивать не с чем», а не «другая валюта»:
+    # денежные дельты тогда просто равны нулю от нуля, а флаг prev_has_data снят.
+    prev_money_ok = (_money_ok(conn, "fact_searchterm_day", prev_start, prev_end, campaigns_filter)
+                     if prev_rows else True)
+    return attach_previous(result, [dict(r) for r in prev_rows],
+                           lambda row: (row["search_term"], row["campaign_id"]),
+                           money_ok and prev_money_ok)
 
 
 def placements(conn: sqlite3.Connection, start: str, end: str,

@@ -700,6 +700,45 @@ function barCell(value, max, text) {
   return `<div class="bar-cell"><div class="bar" style="width:${pct}%"></div><span class="money">${text}</span></div>`;
 }
 
+// Окно сравнения: та же длина, но перед выбранным периодом — как на сервере.
+function previousWindow(start, end) {
+  const first = Date.parse(start + 'T00:00:00Z'), last = Date.parse(end + 'T00:00:00Z');
+  const span = Math.round((last - first) / 86400000) + 1;
+  const prevLast = new Date(first - 86400000);
+  const prevFirst = new Date(prevLast.getTime() - (span - 1) * 86400000);
+  return { start: prevFirst.toISOString().slice(0, 10), end: prevLast.toISOString().slice(0, 10) };
+}
+
+function prevWindowPill() {
+  if (!state.start || !state.end) return '';
+  const prev = previousWindow(state.start, state.end);
+  const label = (iso) => iso.slice(8, 10) + '.' + iso.slice(5, 7);
+  return `<span class="pill" title="Дельты в таблице — к этому периоду">Δ к ${label(prev.start)}–${label(prev.end)}</span>`;
+}
+
+const moneyDelta = (v) => (v == null ? '—' : '$' + fmtMoney(v));
+const ordersDelta = (v) => fmtInt(v);
+
+// Под значением — изменение к прошлому периоду. Процент не показываем, когда
+// в прошлом периоде было пусто: там честнее абсолютная разница («↑ $1,52»),
+// а не «+100%» из ничего. Цвет только у однозначных направлений: рост продаж
+// зелёный, рост ACOS — предупреждающий; расход и клики остаются нейтральными.
+function deltaUnder(main, row, metric, polarity = 'neutral', fmt = ordersDelta) {
+  const pct = row[metric + '_delta'], diff = row[metric + '_diff'], prev = row[metric + '_prev'];
+  if (diff == null || (pct == null && Math.abs(diff) < 1e-9)) return main;
+  const flat = pct != null && Math.abs(pct) < 0.05;
+  const up = pct != null ? pct > 0 : diff > 0;
+  let tone = '';
+  if (!flat) {
+    if (polarity === 'good-up') tone = up ? 'up' : 'down';
+    else if (polarity === 'bad-up') tone = up ? 'down' : 'up';
+  }
+  const arrow = flat ? '=' : (up ? '↑' : '↓');
+  const shown = pct != null ? `${arrow} ${fmtPct(Math.abs(pct), 1)}` : `${arrow} ${fmt(Math.abs(diff))}`;
+  const from = prev == null ? '—' : fmt(prev), to = fmt((prev || 0) + diff);
+  return `${main}<span class="dl ${tone}" title="прошлый период: ${esc(from)} → ${esc(to)}">${shown}</span>`;
+}
+
 function acosCell(row) {
   if (row.acos === null || row.acos === undefined) return '<span style="color:var(--dim)">—</span>';
   const cls = row.acos > ACOS_BAD_PCT ? 'acos-bad' : (row.acos < ACOS_GOOD_PCT ? 'acos-good' : '');
@@ -933,11 +972,11 @@ views.campaigns = async () => {
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
-        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)) },
+        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
         { key: 'cpc', label: 'CPC', render: (r) => '$' + fmtNum(r.cpc) },
-        { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
-        { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
-        { key: 'acos', label: 'ACOS', render: acosCell },
+        { key: 'orders', label: 'Заказы', render: (r) => deltaUnder(fmtInt(r.orders), r, 'orders', 'good-up') },
+        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder('$' + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
+        { key: 'acos', label: 'ACOS', render: (r) => deltaUnder(acosCell(r), r, 'acos', 'bad-up', (v) => fmtPct(v, 1)) },
         { key: 'roas', label: 'ROAS', render: (r) => fmtRoas(r.roas) },
   ];
   if (withRoyalty) cols.push(
@@ -956,6 +995,7 @@ views.campaigns = async () => {
         <span class="pill">Расход $${fmtMoney(total.spend)}</span>
         <span class="pill">Продажи $${fmtMoney(total.sales)}</span>
         <span class="pill">ACOS ${fmtPct(total.sales ? total.spend / total.sales * 100 : null, 1)}</span>
+        ${prevWindowPill()}
         ${withRoyalty ? `<span class="pill">Роялти рекл. $${fmtMoney(totalRoyalty)}</span>` : ''}
         ${withRoyalty && rows.some((r) => r.profit != null) ? `<span class="pill">Прибыль $${fmtMoney(rows.reduce((a, r) => a + (r.profit || 0), 0))}</span>` : ''}
         ${withRoyalty ? `<span class="pill">вне цели ${fmtInt(rows.filter((r) => r.target_status === 'bad').length)}</span>` : ''}
@@ -986,6 +1026,7 @@ views.targets = async () => {
         <label class="check"><input type="checkbox" id="tgt-idle" ${state.targetIdle ? 'checked' : ''}> только без показов</label>
         <span class="pill">${fmtInt(rows.length)} ${plural(rows.length, ['объект', 'объекта', 'объектов'])}</span>
         <span class="pill">без показов ${fmtInt(idleCount)}</span>
+        ${prevWindowPill()}
       </div>
       <div id="tgt-table">${tableHtml('targets', [
         { key: 'targeting', label: 'Таргет / ключ', left: true, render: (r) => `<div style="max-width:300px"><div style="overflow:hidden;text-overflow:ellipsis" title="${esc(r.targeting_raw || r.targeting || '')}">${esc(r.targeting || '—')}</div><span class="tag${r.is_negative ? ' neg' : ''}">${esc(matchLabel(r.match_type) !== '—' ? matchLabel(r.match_type) : (r.kind || '—'))}</span></div>` },
@@ -1001,10 +1042,10 @@ views.targets = async () => {
         { key: 'last_date', label: 'Последнее изменение', left: true, render: (r) => targetEventCell(r) },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
-        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)) },
-        { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
-        { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
-        { key: 'acos', label: 'ACOS', render: acosCell },
+        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
+        { key: 'orders', label: 'Заказы', render: (r) => deltaUnder(fmtInt(r.orders), r, 'orders', 'good-up') },
+        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder('$' + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
+        { key: 'acos', label: 'ACOS', render: (r) => deltaUnder(acosCell(r), r, 'acos', 'bad-up', (v) => fmtPct(v, 1)) },
       ], rows, { defaultSort: 'spend' })}</div>
       <div class="card-body" style="padding-top:0"><div class="card-sub">
         ${kind === 'negative' ? 'Негативы не показывают рекламу, поэтому метрик у них нет, а ставка не применяется.<br>' : ''}
@@ -1028,6 +1069,7 @@ views.terms = async () => {
         <input class="search" id="term-search" placeholder="Поиск по термину…" value="${esc(state.termSearch || '')}">
         <label class="check"><input type="checkbox" id="term-orders" ${state.termOrders ? 'checked' : ''}> только с заказами</label>
         <span class="pill">${rows.length} терминов</span>
+        ${prevWindowPill()}
       </div>
       <div id="term-table">${tableHtml('terms', [
         { key: 'search_term', label: 'Поисковый термин', left: true, render: (r) => `<div style="max-width:300px"><div style="overflow:hidden;text-overflow:ellipsis">${esc(r.search_term || '—')}</div><span class="tag">${esc(r.match_type || '—')}</span></div>` },
@@ -1036,10 +1078,10 @@ views.terms = async () => {
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
-        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)) },
-        { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
-        { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
-        { key: 'acos', label: 'ACOS', render: acosCell },
+        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
+        { key: 'orders', label: 'Заказы', render: (r) => deltaUnder(fmtInt(r.orders), r, 'orders', 'good-up') },
+        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder('$' + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
+        { key: 'acos', label: 'ACOS', render: (r) => deltaUnder(acosCell(r), r, 'acos', 'bad-up', (v) => fmtPct(v, 1)) },
       ], rows, { defaultSort: 'spend' })}</div>
     </div>`;
 };
