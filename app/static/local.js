@@ -1144,6 +1144,35 @@ window.LocalAPI = (() => {
     return { before: pack(b), after: pack(a) };
   }
 
+  /* То же сворачивание, что app/queries.py::collapse_same_events: склеиваем записи
+     об одном событии, но только стоящие рядом по времени — иначе настоящие повторы
+     («вышел из бюджета утром и вечером») исчезли бы с экрана. */
+  function sameEvent(a, b) {
+    return a.entity_type === b.entity_type && a.entity_id === b.entity_id && a.field === b.field
+      && a.change_date === b.change_date && (a.old_value || '') === (b.old_value || '')
+      && (a.new_value || '') === (b.new_value || '');
+  }
+
+  function closeInTime(left, right) {
+    const a = Date.parse(String(left || '').replace(' ', 'T')), b = Date.parse(String(right || '').replace(' ', 'T'));
+    if (Number.isNaN(a) || Number.isNaN(b)) return false;
+    return Math.abs(a - b) <= 300000;
+  }
+
+  function collapseSameChanges(rows) {
+    const clusters = [];
+    for (const row of rows) {
+      const target = clusters.find((c) => sameEvent(c[0], row) && closeInTime(c[0].change_ts, row.change_ts));
+      if (target) target.push(row); else clusters.push([row]);
+    }
+    return clusters.map((cluster) => {
+      const best = { ...(cluster.find((i) => i.date_precision === 'EXACT_TS') || cluster[0]) };
+      best.sources = [...new Set(cluster.map((i) => i.source).filter(Boolean))].sort();
+      best.same_count = cluster.length;
+      return best;
+    });
+  }
+
   function changesView(params) {
     const index = changeEffectIndex();
     const { start, end } = windowOf(params, 90);
@@ -1151,7 +1180,7 @@ window.LocalAPI = (() => {
     const q = (params.get('q') || '').toLowerCase();
     const group = FIELD_GROUPS[params.get('group') || ''] || null;
     const entity = (params.get('entity') || '').trim();
-    return DATA.changes
+    const sorted = DATA.changes
       .filter((c) => inWindow(c.change_date, start, end))
       .filter((c) => !picked || picked.has(c.campaign_id))
       .filter((c) => !group || group.includes(c.field))
@@ -1166,6 +1195,7 @@ window.LocalAPI = (() => {
           ad_group_name: c.ad_group_name || group.name || '' };
       })
       .sort((a, b) => String(b.change_ts || b.change_date).localeCompare(String(a.change_ts || a.change_date)));
+    return collapseSameChanges(sorted);
   }
 
   function meta() {

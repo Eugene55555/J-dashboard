@@ -571,6 +571,61 @@ FIELD_GROUPS = {
 }
 
 
+def _same_event(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """Совпали объект, поле, дата и переход — это одно и то же событие."""
+    return (left.get("entity_type"), left.get("entity_id"), left.get("field"), left.get("change_date"),
+            left.get("old_value"), left.get("new_value")) == \
+           (right.get("entity_type"), right.get("entity_id"), right.get("field"), right.get("change_date"),
+            right.get("old_value"), right.get("new_value"))
+
+
+def _close_in_time(left: str | None, right: str | None) -> bool:
+    """Записи одного события пишутся в один прогон; нечитаемую метку не склеиваем."""
+    try:
+        a, b = _parse_ts(left), _parse_ts(right)
+    except (TypeError, ValueError):
+        return False
+    if a is None or b is None:
+        return False
+    return abs((a - b).total_seconds()) <= 300
+
+
+def _parse_ts(value: str | None):
+    from datetime import datetime
+    if value is None:
+        return None
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def collapse_same_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Одно событие — одна строка: склеиваем записи об одном и том же событии.
+
+    Событие могло попасть в журнал двумя путями (дифф снимков настроек и история
+    Amazon) с разными идентификаторами; в базе такие записи больше не появляются,
+    но в старых снимках они есть. Склеиваем только записи, которые совпадают по
+    объекту, полю, дате и переходу И стоят рядом по времени (≤ 5 минут): иначе
+    «кампания вышла из бюджета утром и вечером» превратилось бы в одно событие,
+    то есть настоящее событие исчезло бы с экрана.
+    """
+    clusters: list[list[dict[str, Any]]] = []
+    for row in rows:
+        target = next((c for c in clusters
+                       if _same_event(c[0], row) and _close_in_time(c[0].get("change_ts"), row.get("change_ts"))),
+                      None)
+        if target is None:
+            clusters.append([row])
+        else:
+            target.append(row)
+    collapsed: list[dict[str, Any]] = []
+    for cluster in clusters:
+        best = next((i for i in cluster if i.get("date_precision") == "EXACT_TS"), cluster[0])
+        item = dict(best)
+        item["sources"] = sorted({i.get("source") for i in cluster if i.get("source")})
+        item["same_count"] = len(cluster)
+        collapsed.append(item)
+    return collapsed
+
+
 def changes(conn: sqlite3.Connection, start: str | None = None, end: str | None = None,
             campaigns_filter: list[str] | None = None, search: str | None = None,
             entity_type: str | list[str] | None = None, field: str | None = None,
@@ -631,7 +686,7 @@ def changes(conn: sqlite3.Connection, start: str | None = None, end: str | None 
         if item["entity_type"] in TARGET_TYPES and item["entity_label"]:
             item["entity_label"] = targeting_label(item["entity_label"])
         result.append(item)
-    return result
+    return collapse_same_events(result)
 
 
 def meta(conn: sqlite3.Connection) -> dict[str, Any]:

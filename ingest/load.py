@@ -203,6 +203,50 @@ def _sha(*parts: str) -> str:
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
+# Одна правка приходит двумя путями: дифф снимков настроек и история Amazon.
+# Идентификаторы у путей разные, поэтому INSERT OR IGNORE её не ловит — ловим здесь.
+DUPLICATE_WINDOW_S = 300
+
+
+def _within_seconds(left: str | None, right: str | None, seconds: int = DUPLICATE_WINDOW_S) -> bool:
+    """Метки времени рядом? Нечитаемую метку дублем не считаем: лишняя строка лучше потерянной."""
+    try:
+        a = datetime.fromisoformat(str(left).replace("Z", "+00:00"))
+        b = datetime.fromisoformat(str(right).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return False
+    return abs((a - b).total_seconds()) <= seconds
+
+
+def _drop_if_duplicate(conn: sqlite3.Connection, *, precision: str, entity_type: str, entity_id: str,
+                       field: str, change_date: str, old: str, new: str, source: str,
+                       change_ts: str | None) -> bool:
+    """То же событие уже в журнале — писать второй раз не нужно (True).
+
+    Совпали объект, поле, дата и переход (было → стало):
+      • записи из разных источников — это одно событие: оставляем точную метку
+        времени (EXACT_TS), а приблизительную (снимок) заменяем или не пишем;
+      • записи из одного источника — одно событие, только если метки времени
+        рядом (≤ 5 минут): «кампания вышла из бюджета и вернулась» через часы
+        это два разных события, терять их нельзя.
+    """
+    rows = conn.execute(
+        """SELECT change_id, source, date_precision, change_ts FROM changes
+           WHERE entity_type=? AND entity_id=? AND field=? AND change_date=?
+             AND IFNULL(old_value,'')=? AND IFNULL(new_value,'')=?""",
+        (entity_type, entity_id, field, change_date, old or "", new or ""),
+    ).fetchall()
+    for row in rows:
+        if row["source"] != source:
+            if precision == "EXACT_TS" and row["date_precision"] != "EXACT_TS":
+                conn.execute("DELETE FROM changes WHERE change_id=?", (row["change_id"],))
+                continue
+            return True
+        if _within_seconds(row["change_ts"], change_ts):
+            return True
+    return False
+
+
 def _add_change(
     conn: sqlite3.Connection,
     *,
@@ -221,8 +265,13 @@ def _add_change(
     source: str,
     actor: str,
     summary: str | None = None,
-) -> None:
+) -> bool:
+    """Записать событие в журнал. False — событие уже было, ничего не добавлено."""
     old_d, new_d = _disp(old), _disp(new)
+    if _drop_if_duplicate(conn, precision=precision, entity_type=entity_type, entity_id=entity_id,
+                          field=field, change_date=change_date, old=old_d, new=new_d,
+                          source=source, change_ts=change_ts):
+        return False
     if summary is None:
         summary = f"{label or entity_id} · {field}: {old_d or '—'} → {new_d or '—'}"
     conn.execute(
@@ -238,6 +287,7 @@ def _add_change(
             datetime.now(timezone.utc).isoformat(timespec="seconds"),
         ),
     )
+    return True
 
 
 def _delta(old: str, new: str) -> str:
@@ -615,7 +665,22 @@ def import_changes(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> 
     for row in rows:
         if "change_id" in row and "field" in row:
             change_date = _text(row.get("change_date"))[:10]
-            conn.execute(
+            # Журнал мог прийти уже с двойниками (тот же прогон, два источника) —
+            # правило то же, что при записи событий.
+            if _drop_if_duplicate(
+                conn,
+                precision=_text(row.get("date_precision")) or "DAY",
+                entity_type=_text(row.get("entity_type")),
+                entity_id=_text(row.get("entity_id")),
+                field=_text(row.get("field")),
+                change_date=change_date,
+                old=_text(row.get("old_value")),
+                new=_text(row.get("new_value")),
+                source=_text(row.get("source")) or "IMPORT",
+                change_ts=_text(row.get("change_ts")) or None,
+            ):
+                continue
+            cur = conn.execute(
                 """INSERT OR IGNORE INTO changes
                    (change_id, change_date, change_ts, date_precision, entity_type, entity_id,
                     campaign_id, ad_group_id, entity_label, field, old_value, new_value,
@@ -632,7 +697,9 @@ def import_changes(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> 
                     datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 ),
             )
-            count += 1
+            # Счётчик — только по реально добавленным строкам: INSERT OR IGNORE молча
+            # пропускает повторившийся change_id, и отчёт не должен приписывать себе лишнее.
+            count += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
         elif "changeType" in row:
             ts_ms = row.get("timestamp")
             ts = datetime.fromtimestamp(float(ts_ms) / 1000, tz=timezone.utc) if ts_ms else datetime.now(timezone.utc)
@@ -645,7 +712,7 @@ def import_changes(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> 
             if field == "PLACEMENT_GROUP" and meta.get("placementGroupPosition"):
                 field = f"PLACEMENT_{meta['placementGroupPosition']}"
             old, new = _text(row.get("previousValue")), _text(row.get("newValue"))
-            _add_change(
+            added = _add_change(
                 conn,
                 change_id=_sha("history", entity_id, field, old, new, ts.isoformat()),
                 change_date=ts.date().isoformat(),
@@ -662,7 +729,7 @@ def import_changes(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> 
                 source="AMAZON_HISTORY",
                 actor="UNKNOWN",
             )
-            count += 1
+            count += 1 if added else 0
     conn.commit()
     return count
 

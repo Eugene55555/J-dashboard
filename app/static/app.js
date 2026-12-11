@@ -265,6 +265,19 @@ function skeleton() {
 
 function notice(text) { return `<div class="notice" style="margin-top:14px">${text}</div>`; }
 
+// Источник события: их бывает два (история Amazon и снимок настроек). Если записей
+// о событии несколько, говорим об этом прямо — иначе непонятно, почему событие одно,
+// а источников два.
+const srcLabel = {
+  AMAZON_HISTORY: 'Amazon', SNAPSHOT_DIFF: 'снимок', AGENT_WRITE: 'агент', IMPORT: 'импорт',
+};
+
+function sourceText(r) {
+  const list = (r.sources && r.sources.length) ? r.sources : (r.source ? [r.source] : []);
+  const text = list.map((s) => srcLabel[s] || s).join(' + ');
+  return (r.same_count || 1) > 1 ? `${text} · записей ${r.same_count}` : text;
+}
+
 /* Пропуски внутри периода: отрезки [с, по] из ответа /api/overview. */
 function gapDays(ranges) {
   return ranges.reduce((sum, r) => sum
@@ -1277,10 +1290,6 @@ views.changes = async () => {
   if (state.changeGroup) p.set('group', state.changeGroup);
   if (state.changeEntity) p.set('entity', state.changeEntity);
   const rows = await api('/api/changes?' + p);
-  const srcLabel = {
-    AMAZON_HISTORY: 'Amazon', SNAPSHOT_DIFF: 'снимок', AGENT_WRITE: 'агент', IMPORT: 'импорт',
-  };
-
   const groups = {};
   rows.forEach((r) => { (groups[r.change_date] ||= []).push(r); });
 
@@ -1294,7 +1303,7 @@ views.changes = async () => {
             <div class="mono">кампания: ${esc(r.campaign_name || r.campaign_id || '—')}${(r.ad_group_name || r.ad_group_id) ? ' · группа ' + esc(r.ad_group_name || r.ad_group_id) : ''}</div>
             <div class="vals"><span class="old">${esc(r.old_value || '—')}</span><span class="arr">→</span><span class="new">${esc(r.new_value || '—')}</span></div>
           </div>
-          <div class="src">${esc(srcLabel[r.source] || r.source || '')}${r.actor && r.actor !== 'UNKNOWN' ? ' · ' + esc(r.actor) : ''}</div>
+          <div class="src">${esc(sourceText(r))}${r.actor && r.actor !== 'UNKNOWN' ? ' · ' + esc(r.actor) : ''}</div>
           ${effectHtml(r.effect)}
         </div>`;
 
