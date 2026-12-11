@@ -906,6 +906,37 @@ window.LocalAPI = (() => {
         .toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
   }
 
+  // Группы объявлений: факты лежат отдельным разрезом (adgroup_day), в другие
+  // представления не входят. Настройки группы (ставка по умолчанию, статус)
+  // берём из справочника, название кампании — из карты кампаний.
+  function adgroupsView(params) {
+    const { start, end } = windowOf(params);
+    const picked = pickedCampaigns(params);
+    const grouped = new Map();
+    (DATA.facts.adgroup_day || []).forEach((r) => {
+      if (!inWindow(r[0], start, end) || (picked && !picked.has(r[1]))) return;
+      const key = String(r[1]) + '|' + String(r[2]);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(r);
+    });
+    return (DATA.adgroups || [])
+      .filter((g) => !picked || picked.has(g.campaign_id))
+      .map((g) => {
+        const list = grouped.get(String(g.campaign_id) + '|' + String(g.ad_group_id)) || [];
+        const meta = campaignMap().get(g.campaign_id) || {};
+        return ratios({
+          ad_group_id: g.ad_group_id, campaign_id: g.campaign_id,
+          name: g.name || g.ad_group_id, state: g.state || '',
+          default_bid: g.default_bid == null ? null : g.default_bid,
+          campaign_name: meta.name || g.campaign_id, campaign_state: meta.state || '',
+          ...sum(list, (r) => ({ impressions: r[3], clicks: r[4], spend: r[5],
+                                 orders: r[6], sales: r[7], units: r[8] })),
+          idle: list.some((r) => r[3] || r[4]) ? 0 : 1,
+        });
+      })
+      .sort((a, b) => (b.spend || 0) - (a.spend || 0));
+  }
+
   function placementsView(params) {
     const { start, end } = windowOf(params, 30);
     const picked = pickedCampaigns(params);
@@ -1093,6 +1124,7 @@ window.LocalAPI = (() => {
       case '/api/campaigns': return campaignsView(params);
       case '/api/targets': return targetsView(params);
       case '/api/terms': return termsView(params);
+      case '/api/adgroups': return adgroupsView(params);
       case '/api/placements': return placementsView(params);
       case '/api/products': return productsView(params);
       case '/api/changes': return changesView(params);

@@ -239,6 +239,39 @@ def campaigns(conn: sqlite3.Connection, start: str, end: str,
     return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
 
 
+def adgroups(conn: sqlite3.Connection, start: str, end: str,
+             campaigns_filter: list[str] | None) -> list[dict[str, Any]]:
+    """Группы объявлений за период: настройки группы, её кампания и метрики.
+
+    Отдельный разрез нужен для вопроса «внутри кампании виновата группа или
+    ключи»: факты лежат в fact_adgroup_day и ни в один другой разрез не попадают.
+    """
+    where, params = _camp_filter(campaigns_filter, "g.campaign_id")
+    rows = conn.execute(
+        f"""SELECT g.ad_group_id, g.campaign_id, COALESCE(g.name,'') name, g.state,
+                   g.default_bid, g.serving_status, g.created_at,
+                   COALESCE(c.name,'') campaign_name, COALESCE(c.state,'') campaign_state,
+                   COALESCE(f.impressions,0) impressions, COALESCE(f.clicks,0) clicks,
+                   COALESCE(f.spend,0) spend, COALESCE(f.orders,0) orders,
+                   COALESCE(f.sales,0) sales, COALESCE(f.units,0) units,
+                   CASE WHEN COALESCE(f.impressions,0)=0 AND COALESCE(f.clicks,0)=0
+                        THEN 1 ELSE 0 END idle
+            FROM dim_adgroup g
+            LEFT JOIN dim_campaign c ON c.campaign_id = g.campaign_id
+            LEFT JOIN (SELECT campaign_id, ad_group_id, SUM(impressions) impressions,
+                              SUM(clicks) clicks, SUM(spend) spend, SUM(orders) orders,
+                              SUM(sales) sales, SUM(units) units
+                       FROM fact_adgroup_day WHERE date BETWEEN ? AND ?
+                       GROUP BY campaign_id, ad_group_id) f
+                   ON f.campaign_id = g.campaign_id AND f.ad_group_id = g.ad_group_id
+            WHERE 1=1 {where}
+            ORDER BY COALESCE(f.spend,0) DESC, g.name""",
+        [start, end, *params],
+    ).fetchall()
+    money_ok = _money_ok(conn, "fact_adgroup_day", start, end, campaigns_filter)
+    return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
+
+
 def targets(conn: sqlite3.Connection, start: str, end: str,
             campaigns_filter: list[str] | None, kind: str = "positive",
             search: str | None = None, only_idle: bool = False) -> list[dict[str, Any]]:

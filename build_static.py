@@ -151,7 +151,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
         SELECT campaign_id, name, state, targeting_type, budget, budget_type, bid_strategy,
                adj_top, adj_product_page, adj_rest, start_date, end_date, serving_status, updated_at
         FROM dim_campaign ORDER BY name""")
-    adgroups = rows(conn, "SELECT ad_group_id, campaign_id, name, default_bid FROM dim_adgroup")
+    adgroups = rows(conn, "SELECT ad_group_id, campaign_id, name, state, default_bid, serving_status FROM dim_adgroup")
     targets = rows(conn, """
         SELECT target_id, campaign_id, ad_group_id, kind, targeting, match_type, is_negative,
                negative_level, state, bid, effective_bid, serving_status, created_at, updated_at
@@ -167,6 +167,9 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
     facts["campaign_day"] = [list(r) for r in conn.execute("""
         SELECT date, campaign_id, impressions, clicks, spend, orders, sales, units
         FROM fact_campaign_day ORDER BY date, campaign_id""")]
+    facts["adgroup_day"] = [list(r) for r in conn.execute("""
+        SELECT date, campaign_id, ad_group_id, impressions, clicks, spend, orders, sales, units
+        FROM fact_adgroup_day ORDER BY date""")]
     facts["target_day"] = [list(r) for r in conn.execute("""
         SELECT date, campaign_id, ad_group_id, target_id, impressions, clicks, spend, orders, sales, units
         FROM fact_target_day ORDER BY date""")]

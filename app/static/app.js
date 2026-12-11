@@ -195,6 +195,7 @@ const TITLES = {
   campaigns: ['Кампании', 'Бюджеты, стратегии и результаты по каждой кампании'],
   targets: ['Ключи и цели', 'Ставки, статусы и эффективность таргетов'],
   terms: ['Поисковые термины', 'Реальные запросы покупателей'],
+  adgroups: ['Группы объявлений', 'Настройки групп и результаты внутри кампаний'],
   placements: ['Размещения', 'Top of Search, Rest of Search, Product Pages'],
   products: ['Товары', 'Эффективность по ASIN'],
   changes: ['Изменения', 'Что и когда менялось в аккаунте'],
@@ -1040,6 +1041,35 @@ views.terms = async () => {
         { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
         { key: 'acos', label: 'ACOS', render: acosCell },
       ], rows, { defaultSort: 'spend' })}</div>
+    </div>`;
+};
+
+views.adgroups = async () => {
+  const rows = await api('/api/adgroups?' + query());
+  const maxSpend = Math.max(...rows.map((r) => r.spend || 0), 1);
+  const idle = rows.filter((r) => r.idle).length;
+  return `
+    <div class="card" style="margin-top:16px">
+      <div class="table-tools">
+        <span class="pill">${fmtInt(rows.length)} ${plural(rows.length, ['группа', 'группы', 'групп'])}</span>
+        <span class="pill">без показов ${fmtInt(idle)}</span>
+      </div>
+      ${tableHtml('adgroups', [
+        { key: 'name', label: 'Группа объявлений', left: true, render: (r) => `<div class="cell-name"><span class="dot ${esc(r.state || '')}"></span><div><div class="nm">${esc(r.name || r.ad_group_id)}</div><div class="mono">${esc(r.ad_group_id || '')}</div></div></div>` },
+        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => campaignLink(r.campaign_id, r.campaign_name) },
+        { key: 'state', label: 'Статус', left: true, render: (r) => `<span class="dot ${esc(r.state)}" style="display:inline-block;margin-right:5px"></span>${esc(r.state || '—')}${r.serving_status ? `<div class="mono">${esc(r.serving_status)}</div>` : ''}` },
+        { key: 'default_bid', label: 'Ставка группы', render: (r) => r.default_bid == null ? '—' : '$' + fmtNum(r.default_bid, 3) },
+        { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
+        { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
+        { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
+        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)) },
+        { key: 'cpc', label: 'CPC', render: (r) => r.cpc == null ? '—' : '$' + fmtNum(r.cpc, 2) },
+        { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
+        { key: 'cvr', label: 'CVR', render: (r) => fmtPct(r.cvr) },
+        { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
+        { key: 'acos', label: 'ACOS', render: acosCell },
+        { key: 'roas', label: 'ROAS', render: (r) => fmtRoas(r.roas) },
+      ], rows, { defaultSort: 'spend' })}
     </div>`;
 };
 

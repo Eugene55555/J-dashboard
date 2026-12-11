@@ -251,6 +251,14 @@ def api_campaigns(start: str | None = None, end: str | None = None,
     return queries.campaigns(conn, s, e, _scope(conn, status, _campaigns(campaigns)))
 
 
+@app.get("/api/adgroups")
+def api_adgroups(start: str | None = None, end: str | None = None,
+                 campaigns: str | None = None, status: str | None = None,
+                 conn=Depends(db), _=Depends(require_auth)):
+    s, e = _window(start, end)
+    return queries.adgroups(conn, s, e, _scope(conn, status, _campaigns(campaigns)))
+
+
 @app.get("/api/targets")
 def api_targets(start: str | None = None, end: str | None = None,
                 campaigns: str | None = None, kind: str = "positive",
