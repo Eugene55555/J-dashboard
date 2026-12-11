@@ -234,6 +234,16 @@ function applyFiltersVisibility() {
   }
 }
 
+/* Делегирование кликов: одна точка на весь интерфейс, без обработчика в каждой строке. */
+document.addEventListener('click', (e) => {
+  const t = e.target instanceof Element ? e.target : null;
+  if (!t) return;
+  const camp = t.closest('.drill-campaign');
+  if (camp) { e.preventDefault(); drillToCampaign(camp.dataset.campaign); return; }
+  const tgt = t.closest('.drill-target');
+  if (tgt) { e.preventDefault(); drillToTarget(tgt.dataset.targeting); }
+});
+
 function setView(view) {
   state.view = view;
   if (state.preset === 'all' && state.meta) setPeriod('all');
@@ -641,6 +651,43 @@ function nameCell(name, stateVal, sub) {
     <div><div class="nm">${esc(name || '—')}</div>${sub ? `<div class="mono">${esc(sub)}</div>` : ''}</div></div>`;
 }
 
+/* Переходы по клику из таблиц: кампания — фильтр по ней, таргет — в «Ключи и цели».
+   Кнопка, а не span: работает с клавиатуры (Enter/Space) и читается скринридером. */
+function campaignLink(id, name, maxWidth = 190) {
+  if (!id) return esc(name || '—');
+  return `<button type="button" class="drill drill-campaign" data-campaign="${esc(id)}"
+      style="max-width:${maxWidth}px" title="Показать только эту кампанию: ${esc(name || id)}">${esc(name || id)}</button>`;
+}
+
+function campaignNameCell(r, maxWidth = 300) {
+  return `<div class="cell-name"><span class="dot ${esc(r.state || '')}"></span>
+    <div>${campaignLink(r.campaign_id, r.name || r.campaign_name, maxWidth)}<div class="mono">${esc(r.campaign_id || '')}</div></div></div>`;
+}
+
+function targetingLink(targeting) {
+  if (!targeting) return '<span class="mono" style="color:var(--dim)">—</span>';
+  return `<button type="button" class="drill drill-target mono" data-targeting="${esc(targeting)}"
+      style="max-width:160px" title="Найти этот таргет в «Ключах и целях»">${esc(targeting)}</button>`;
+}
+
+function drillToCampaign(id) {
+  if (!id) return;
+  state.all = false;
+  state.selected = new Set([id]);
+  state.pages = {};
+  const label = $('#picker-label');
+  if (label) label.textContent = pickerCaption(state);
+  savePrefs();
+  render();
+}
+
+function drillToTarget(targeting) {
+  state.targetSearch = targeting || '';
+  state.targetKind = 'positive';
+  state.targetIdle = false;
+  setView('targets');
+}
+
 function budgetCell(r) {
   if (r.budget == null) return '—';
   const suffix = r.budget_type === 'DAILY' ? '/день' : (r.budget_type === 'LIFETIME' ? ' всего' : '');
@@ -850,7 +897,7 @@ views.overview = async () => {
     <div class="card">
       <div class="card-head"><div><div class="card-title">Кампании</div><div class="card-sub">сортировка по расходу</div></div></div>
       ${tableHtml('ov-campaigns', [
-        { key: 'name', label: 'Кампания', left: true, render: (r) => nameCell(r.name, r.state, r.campaign_id) },
+        { key: 'name', label: 'Кампания', left: true, render: (r) => campaignNameCell(r) },
         { key: 'budget', label: 'Бюджет', render: budgetCell },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
@@ -878,7 +925,7 @@ views.campaigns = async () => {
   const withRoyalty = rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
   const totalRoyalty = rows.reduce((a, r) => a + (r.royalty || 0), 0);
   const cols = [
-        { key: 'name', label: 'Кампания', left: true, render: (r) => nameCell(r.name, r.state, r.campaign_id) },
+        { key: 'name', label: 'Кампания', left: true, render: (r) => campaignNameCell(r) },
         { key: 'state', label: 'Статус', left: true, render: (r) => `<span class="tag ${r.state === 'ENABLED' ? 'ok' : ''}">${esc(r.state)}</span>` },
         { key: 'budget', label: 'Бюджет', render: budgetCell },
         { key: 'bid_strategy', label: 'Стратегия', left: true, render: (r) => `<span class="mono">${esc(r.bid_strategy || '—')}</span>${r.adj_top ? `<div class="mono">TOS +${fmtPct(r.adj_top, 0)}</div>` : ''}` },
@@ -941,7 +988,7 @@ views.targets = async () => {
       </div>
       <div id="tgt-table">${tableHtml('targets', [
         { key: 'targeting', label: 'Таргет / ключ', left: true, render: (r) => `<div style="max-width:300px"><div style="overflow:hidden;text-overflow:ellipsis" title="${esc(r.targeting_raw || r.targeting || '')}">${esc(r.targeting || '—')}</div><span class="tag${r.is_negative ? ' neg' : ''}">${esc(matchLabel(r.match_type) !== '—' ? matchLabel(r.match_type) : (r.kind || '—'))}</span></div>` },
-        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => `<span style="color:var(--muted);display:inline-block;max-width:190px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom" title="${esc(r.campaign_name || r.campaign_id)}">${esc(r.campaign_name || r.campaign_id)}</span>` },
+        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => campaignLink(r.campaign_id, r.campaign_name) },
         { key: 'state', label: 'Статус', left: true, render: (r) => `<span class="dot ${esc(r.state)}" style="display:inline-block;margin-right:5px"></span>${esc(r.state)}` },
         { key: 'bid', label: 'Ставка', render: (r) => {
             if (r.is_negative) return '<span style="color:var(--dim)">—</span>';
@@ -983,8 +1030,8 @@ views.terms = async () => {
       </div>
       <div id="term-table">${tableHtml('terms', [
         { key: 'search_term', label: 'Поисковый термин', left: true, render: (r) => `<div style="max-width:300px"><div style="overflow:hidden;text-overflow:ellipsis">${esc(r.search_term || '—')}</div><span class="tag">${esc(r.match_type || '—')}</span></div>` },
-        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => `<span style="color:var(--muted);display:inline-block;max-width:190px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom" title="${esc(r.campaign_name || r.campaign_id)}">${esc(r.campaign_name || r.campaign_id)}</span>` },
-        { key: 'targeting', label: 'Таргет', left: true, render: (r) => `<span class="mono" style="max-width:160px;display:inline-block;overflow:hidden;text-overflow:ellipsis" title="${esc(r.targeting || '')}">${esc(r.targeting || '—')}</span>` },
+        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => campaignLink(r.campaign_id, r.campaign_name) },
+        { key: 'targeting', label: 'Таргет', left: true, render: (r) => targetingLink(r.targeting) },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
@@ -1023,7 +1070,7 @@ views.placements = async () => {
     <div class="card">
       <div class="card-head"><div><div class="card-title">По кампаниям и размещениям</div></div></div>
       ${tableHtml('placements', [
-        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => nameCell(r.campaign_name || r.campaign_id, '', r.campaign_id) },
+        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => `<div class="cell-name"><span class="dot"></span><div>${campaignLink(r.campaign_id, r.campaign_name)}<div class="mono">${esc(r.campaign_id || '')}</div></div></div>` },
         { key: 'placement', label: 'Размещение', left: true, render: (r) => `<span class="tag" title="${esc(r.placement_raws || r.placement)}">${esc(r.placement)}</span>` },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
@@ -1057,7 +1104,7 @@ views.products = async () => {
             : `<span${tip}>${esc(name)}</span>`;
           return `<div class="nm">${label}</div><div class="mono"><span class="mono" style="color:#cfe3ff">${esc(r.asin)}</span></div>`;
         } },
-        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => `<span style="color:var(--muted);display:inline-block;max-width:230px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom" title="${esc(r.campaign_id)}">${esc(r.campaign_name || r.campaign_id)}</span>` },
+        { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => campaignLink(r.campaign_id, r.campaign_name, 230) },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
