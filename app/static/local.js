@@ -209,6 +209,13 @@ window.LocalAPI = (() => {
 
   const METRICS = ['impressions', 'clicks', 'spend', 'orders', 'sales', 'units'];
 
+  /* --- Общие константы (те же значения, что у сервера в app/queries.py) --- */
+  // Столько поисковых терминов отдаёт вкладка: сверху по расходу (как LIMIT 500
+  // в search_terms сервера).
+  const TERMS_LIMIT = 500;
+  // Окно эффекта правки: 7 дней до и 7 дней после даты изменения.
+  const EFFECT_WINDOW_DAYS = 7;
+
   function ratios(row) {
     const { impressions = 0, clicks = 0, spend = 0, sales = 0, orders = 0 } = row;
     row.ctr = impressions ? +(clicks / impressions * 100).toFixed(3) : null;
@@ -375,9 +382,12 @@ window.LocalAPI = (() => {
     return null;
   }
 
-  // Светофор: ok — в цели, warn — в пределах 10% от порога, bad — хуже порога,
+  // Светофор: ok — в цели, warn — в пределах WARN_ZONE от порога, bad — хуже порога,
   // insufficient — цель задана, но показатель за период не измерен. Нельзя
   // показывать зелёный свет по одной цели, если вторая осталась без данных.
+  // Зона «почти у порога» — 10% от порога, для «чем больше цель» (ACOS) берём
+  // порог, умноженный на (1 − зона), для «чем меньше цель» — умноженный на (1 + зона).
+  const WARN_ZONE = 0.1;
   function targetStatus(measured, targets, keys) {
     const acos = targetValue(targets, 'target_acos', keys);
     const roas = targetValue(targets, 'target_roas_royalty', keys);
@@ -390,21 +400,21 @@ window.LocalAPI = (() => {
       if (acosValue == null) missing += 1;
       else {
         checked += 1;
-        if (acosValue > acos) bad = true; else if (acosValue > acos * 0.9) warn = true;
+        if (acosValue > acos) bad = true; else if (acosValue > acos * (1 - WARN_ZONE)) warn = true;
       }
     }
     if (roas != null) {
       if (roasValue == null) missing += 1;
       else {
         checked += 1;
-        if (roasValue < roas) bad = true; else if (roasValue < roas * 1.1) warn = true;
+        if (roasValue < roas) bad = true; else if (roasValue < roas * (1 + WARN_ZONE)) warn = true;
       }
     }
     if (profit != null) {
       if (profitValue == null) missing += 1;
       else {
         checked += 1;
-        if (profitValue < profit) bad = true; else if (profitValue < profit * 1.1) warn = true;
+        if (profitValue < profit) bad = true; else if (profitValue < profit * (1 + WARN_ZONE)) warn = true;
       }
     }
     if (bad) return 'bad';
@@ -860,6 +870,8 @@ window.LocalAPI = (() => {
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(r);
     });
+    // Тот же лимит и порядок, что у сервера (app/queries.py search_terms):
+    // сверху по расходу, не больше TERMS_LIMIT строк.
     return [...grouped.entries()].map(([, list]) => {
       const first = list[0];
       const meta = campaignMap().get(first[1]) || {};
@@ -869,7 +881,7 @@ window.LocalAPI = (() => {
         targeting: first[5], match_type: first[6],
         ...sum(list, (r) => ({ impressions: r[7], clicks: r[8], spend: r[9], orders: r[10], sales: r[11], units: r[12] })),
       });
-    }).filter((r) => !ordersOnly || r.orders > 0).sort((a, b) => b.spend - a.spend);
+    }).filter((r) => !ordersOnly || r.orders > 0).sort((a, b) => b.spend - a.spend).slice(0, TERMS_LIMIT);
   }
 
   const PLACEMENT_LABELS = {
@@ -966,8 +978,12 @@ window.LocalAPI = (() => {
   };
 
   // Эффект изменения: метрики кампании до и после даты правки.
-  // Окна по 7 дней; если с одной стороны меньше 3 дней с данными — эффект не считаем.
+  // Окна по EFFECT_WINDOW_DAYS дней; если с одной стороны меньше 3 дней с
+  // данными — эффект не считаем. Индекс строится по всем фактам сразу, поэтому
+  // кэшируем: за сессию данные не меняются, пересборка на каждый тик поиска не нужна.
+  let effectIndex = null;
   function changeEffectIndex() {
+    if (effectIndex) return effectIndex;
     const spend = new Map(), sales = new Map(), royalty = new Map(), orders = new Map();
     const bump = (map, key, value) => map.set(key, (map.get(key) || 0) + value);
     DATA.facts.campaign_day.forEach((r) => {
@@ -983,7 +999,8 @@ window.LocalAPI = (() => {
       if (typeof rate !== 'number' || typeof units !== 'number') return;
       bump(royalty, r[1] + '|' + r[0], rate * units);
     });
-    return { spend, sales, royalty, orders };
+    effectIndex = { spend, sales, royalty, orders };
+    return effectIndex;
   }
 
   function changeEffect(index, campaignId, date) {
@@ -996,26 +1013,26 @@ window.LocalAPI = (() => {
       }
       return { sum, days };
     };
-    const before = addDays(date, -1), after = addDays(date, 6);
-    const from = addDays(date, -7);
+    const before = addDays(date, -1), after = addDays(date, EFFECT_WINDOW_DAYS - 1);
+    const from = addDays(date, -EFFECT_WINDOW_DAYS);
     const b = { spend: total(index.spend, from, before), sales: total(index.sales, from, before),
       royalty: total(index.royalty, from, before) };
     const a = { spend: total(index.spend, date, after), sales: total(index.sales, date, after),
       royalty: total(index.royalty, date, after) };
     // Same-length, fully covered windows only: comparing 3 days with 7 days (or a
     // partial royalty sum) produces a confident but meaningless “effect”.
-    if (b.spend.days !== 7 || a.spend.days !== 7) return null;
+    if (b.spend.days !== EFFECT_WINDOW_DAYS || a.spend.days !== EFFECT_WINDOW_DAYS) return null;
     const pack = (side) => ({
-      days: 7, spend: round2(side.spend.sum), sales: round2(side.sales.sum),
-      royalty: side.royalty.days === 7 ? round2(side.royalty.sum) : null,
+      days: EFFECT_WINDOW_DAYS, spend: round2(side.spend.sum), sales: round2(side.sales.sum),
+      royalty: side.royalty.days === EFFECT_WINDOW_DAYS ? round2(side.royalty.sum) : null,
       acos: side.sales.sum > 0 ? side.spend.sum / side.sales.sum * 100 : null,
-      roas_royalty: side.royalty.days === 7 && side.spend.sum > 0 ? side.royalty.sum / side.spend.sum : null,
+      roas_royalty: side.royalty.days === EFFECT_WINDOW_DAYS && side.spend.sum > 0 ? side.royalty.sum / side.spend.sum : null,
     });
     return { before: pack(b), after: pack(a) };
   }
 
   function changesView(params) {
-    const effectIndex = changeEffectIndex();
+    const index = changeEffectIndex();
     const { start, end } = windowOf(params, 90);
     const picked = pickedCampaigns(params);
     const q = (params.get('q') || '').toLowerCase();
@@ -1031,7 +1048,7 @@ window.LocalAPI = (() => {
       .map((c) => {
         const group = adGroupMap().get(c.ad_group_id) || {};
         return { ...c,
-          effect: changeEffect(effectIndex, c.campaign_id, c.change_date),
+          effect: changeEffect(index, c.campaign_id, c.change_date),
           campaign_name: c.campaign_name || (campaignMap().get(c.campaign_id) || {}).name || c.campaign_id,
           ad_group_name: c.ad_group_name || group.name || '' };
       })

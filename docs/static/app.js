@@ -38,6 +38,7 @@ function savePrefs() {
       termSearch: state.termSearch || '', termOrders: !!state.termOrders,
       changeSearch: state.changeSearch || '', changeGroup: state.changeGroup || '',
       changeEntity: state.changeEntity || '', chart: state.chart || 'money',
+      chartDataOpen: !!state.chartDataOpen,
       sort: state.sort || {},
       filtersOpen: state.filtersOpen,
     }));
@@ -120,6 +121,12 @@ function query() {
   if (state.status) p.set('status', state.status);
   return p;
 }
+
+/* ---------- константы порогов ---------- */
+// Подсветка ACOS в таблицах: выше порога — плохо (красный), ниже — хорошо (зелёный),
+// между порогами — нейтрально. Значения зафиксированы владельцем.
+const ACOS_BAD_PCT = 40;
+const ACOS_GOOD_PCT = 20;
 
 /* ---------- каркас ---------- */
 function setPeriod(preset) {
@@ -579,6 +586,10 @@ const BASIS_LABEL = { breakdown: 'цены на дату', manual: 'введен
 
 const STATUS_LABEL = { ok: 'в цели', warn: 'почти у порога', bad: 'вне цели', insufficient: 'мало данных' };
 
+// Эффект правки: окно до и окно после считаются в local.js (EFFECT_WINDOW_DAYS),
+// здесь оно попадает в подпись. Значение одно на оба движка.
+const EFFECT_WINDOW_DAYS = 7;
+
 // Эффект правки: 7 дней до и 7 дней после, сравнение только по дням с данными.
 function effectHtml(effect) {
   if (!effect) return '';
@@ -590,7 +601,7 @@ function effectHtml(effect) {
     const good = betterUp ? up : !up;
     return `<span class="val ${Math.abs(b - a) < 1e-9 ? '' : good ? 'up' : 'down'}">${up ? '▲' : '▼'}</span>`;
   };
-  return `<div class="effect"><div class="effect-title">Сравнение · ${fmtInt(before.days)} дн. до → ${fmtInt(after.days)} дн. после</div>
+  return `<div class="effect"><div class="effect-title">Сравнение · ${fmtInt(EFFECT_WINDOW_DAYS)} дн. до → ${fmtInt(EFFECT_WINDOW_DAYS)} дн. после</div>
     <div class="effect-row">Расход <b>${money(before.spend)}</b> → <b>${money(after.spend)}</b> ${arrow(before.spend, after.spend, false)}</div>
     <div class="effect-row">ACOS <b>${fmtPct(before.acos, 1)}</b> → <b>${fmtPct(after.acos, 1)}</b> ${arrow(before.acos, after.acos, false)}</div>
     <div class="effect-row">ROAS роялти <b>${fmtRoas(before.roas_royalty)}</b> → <b>${fmtRoas(after.roas_royalty)}</b> ${arrow(before.roas_royalty, after.roas_royalty, true)}</div>
@@ -632,7 +643,7 @@ function barCell(value, max, text) {
 
 function acosCell(row) {
   if (row.acos === null || row.acos === undefined) return '<span style="color:var(--dim)">—</span>';
-  const cls = row.acos > 40 ? 'acos-bad' : (row.acos < 20 ? 'acos-good' : '');
+  const cls = row.acos > ACOS_BAD_PCT ? 'acos-bad' : (row.acos < ACOS_GOOD_PCT ? 'acos-good' : '');
   return `<span class="${cls}">${fmtPct(row.acos, 1)}</span>`;
 }
 
@@ -700,12 +711,18 @@ function kdpPanel(data) {
 
 /* ---------- views ---------- */
 const views = {};
+// Series последнего ответа /api/overview: views.overview отдаёт HTML, а afterRender
+// строит по этим же данным график без повторного запроса.
+let overviewSeries = null;
 
 views.overview = async () => {
   const p = query();
   const grain = (state.end && state.start && (Date.parse(state.end) - Date.parse(state.start)) > 62 * 86400000) ? 'week' : 'day';
   p.set('grain', grain);
   const data = await api('/api/overview?' + p);
+  // График строится из этого же ответа: послеRender берёт series отсюда,
+  // второй запрос /api/overview не нужен.
+  overviewSeries = data.series;
   // KDP — данные всего аккаунта: фильтры кампаний и статуса к ним не применяются.
   const kq = new URLSearchParams(p);
   kq.delete('campaigns');
@@ -1061,14 +1078,15 @@ views.changes = async () => {
       <div class="timeline">${items.map((r) => `
         <div class="chg">
           <div class="when"><b>${esc((r.change_ts || '').slice(11, 19) || '—')}</b>${r.date_precision === 'EXACT_TS' ? 'UTC' : 'снимок'}</div>
-          <div><span class="tag">${esc(typeLabel(r.entity_type))}</span></div>
+          <div class="type"><span class="tag">${esc(typeLabel(r.entity_type))}</span></div>
           <div class="what">
             <span class="obj">${esc(r.entity_label || r.entity_id || '—')}</span>
             <span style="color:var(--dim)"> · </span><span>${esc(fieldLabel(r.field))}</span>
             <div class="mono">кампания: ${esc(r.campaign_name || r.campaign_id || '—')}${(r.ad_group_name || r.ad_group_id) ? ' · группа ' + esc(r.ad_group_name || r.ad_group_id) : ''}</div>
             <div class="vals"><span class="old">${esc(r.old_value || '—')}</span><span class="arr">→</span><span class="new">${esc(r.new_value || '—')}</span></div>
           </div>
-          <div class="src">${esc(srcLabel[r.source] || r.source || '')}${r.actor && r.actor !== 'UNKNOWN' ? ' · ' + esc(r.actor) : ''}${effectHtml(r.effect)}</div>
+          <div class="src">${esc(srcLabel[r.source] || r.source || '')}${r.actor && r.actor !== 'UNKNOWN' ? ' · ' + esc(r.actor) : ''}</div>
+          ${effectHtml(r.effect)}
         </div>`).join('')}</div>
     </div>`).join('');
 
@@ -1204,7 +1222,7 @@ views.data = async () => {
       <div class="card-body">
         <div class="cov-grid">${days.map(([d, s]) => `
           <div class="cov-day ${s.total === 0 ? 'missing' : (s.ok === s.total ? 'ok' : 'partial')}" title="${esc(d)}: ${s.total === 0 ? 'данных нет' : s.ok + '/' + s.total + ' датасетов OK'}">${esc(d.slice(8))}</div>`).join('')}</div>
-        <div class="cov-legend"><span><i style="background:rgba(52,211,153,.55)"></i>OK</span><span><i style="background:rgba(251,191,36,.6)"></i>PARTIAL</span><span><i style="background:rgba(248,113,113,.55)"></i>пропуск</span></div>
+        <div class="cov-legend"><span><i style="background:rgba(52,211,153,.65)"></i>OK</span><span><i style="background:rgba(251,191,36,.65)"></i>PARTIAL</span><span><i style="background:rgba(248,113,113,.78)"></i>пропуск</span></div>
       </div>
     </div>
 
@@ -1245,8 +1263,10 @@ async function render(searchInput = null) {
       fresh.innerHTML = html.trim();
       const tools = searchInput.closest('.table-tools');
       const incoming = fresh.content.querySelector('.table-tools');
-      const pills = $$('.pill', incoming);
-      $$('.pill', tools).forEach((el, i) => { if (pills[i]) el.textContent = pills[i].textContent; });
+      // Пилюли сводки заменяем целиком: обновление по индексам оставляло бы
+      // лишние пилюли с суммами от прежнего набора строк.
+      $$(':scope > .pill', tools).forEach((el) => el.remove());
+      tools.append(...$$('.pill', incoming));
       while (tools.nextElementSibling) tools.nextElementSibling.remove();
       while (incoming.nextElementSibling) tools.parentNode.append(incoming.nextElementSibling);
     } else view.innerHTML = html;
@@ -1273,23 +1293,21 @@ function bindSearch(selector, field) {
 function afterRender() {
   if (state.view === 'overview') {
     const canvas = $('#main-chart');
-    if (canvas) {
-      const data = canvas._data || null;
-      api('/api/overview?' + query() + '&grain=' + ((Date.parse(state.end) - Date.parse(state.start)) > 62 * 86400000 ? 'week' : 'day'))
-        .then((d) => {
-          comboChart(canvas, d.series, state.chart);
-          bindChartHover(canvas);
-          $$('[data-spark]').forEach((c) => {
-            const key = c.dataset.spark;
-            const color = key === 'sales' || key === 'impressions' ? '#4aa8ff' : (key === 'acos' ? '#f87171' : '#ff9900');
-            const values = d.series.map((r) => r[key] || 0);
-            if (values.every((v) => !v)) return;
-            sparkline(c, values, color);
-          });
-        });
+    if (canvas && overviewSeries) {
+      // Тот же массив series, что уже пришёл в views.overview: второй запрос излишен.
+      const series = overviewSeries;
+      comboChart(canvas, series, state.chart);
+      bindChartHover(canvas);
+      $$('[data-spark]').forEach((c) => {
+        const key = c.dataset.spark;
+        const color = key === 'sales' || key === 'impressions' ? '#4aa8ff' : (key === 'acos' ? '#f87171' : '#ff9900');
+        const values = series.map((r) => r[key] || 0);
+        if (values.every((v) => !v)) return;
+        sparkline(c, values, color);
+      });
     }
     const chartData = $('#chart-data');
-    if (chartData) chartData.ontoggle = () => { state.chartDataOpen = chartData.open; };
+    if (chartData) chartData.ontoggle = () => { state.chartDataOpen = chartData.open; savePrefs(); };
     $$('#chart-modes button').forEach((b) => {
       b.onclick = () => {
         state.chart = b.dataset.mode;
@@ -1591,6 +1609,7 @@ async function boot() {
   state.changeGroup = prefs.changeGroup || '';
   state.changeEntity = prefs.changeEntity || '';
   state.chart = prefs.chart || 'money';
+  state.chartDataOpen = !!prefs.chartDataOpen;
   state.sort = prefs.sort && typeof prefs.sort === 'object' ? prefs.sort : {};
   state.filtersOpen = typeof prefs.filtersOpen === 'boolean'
     ? prefs.filtersOpen : !window.matchMedia('(max-width: 820px)').matches;
