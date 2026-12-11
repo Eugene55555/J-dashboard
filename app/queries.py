@@ -465,6 +465,34 @@ def search_terms(conn: sqlite3.Connection, start: str, end: str,
                            money_ok and prev_money_ok)
 
 
+def gaps(conn: sqlite3.Connection, start: str, end: str) -> dict[str, Any]:
+    """Пропущенные дни внутри выбранного периода и внутри окна сравнения.
+
+    Источник тот же, что у «Обзора»: дни из fact_campaign_day, посчитанные по
+    всему кабинету. Фильтр кампаний не должен превращать загруженный день
+    в пропуск — иначе раздел соврёт о полноте данных.
+    """
+    present = [r[0] for r in conn.execute(
+        "SELECT DISTINCT date FROM fact_campaign_day WHERE date BETWEEN ? AND ?", (start, end))]
+    prev_start, prev_end = previous_window(start, end)
+    prev_present = [r[0] for r in conn.execute(
+        "SELECT DISTINCT date FROM fact_campaign_day WHERE date BETWEEN ? AND ?",
+        (prev_start, prev_end))]
+    return {
+        "start": start,
+        "end": end,
+        "days": len(present),
+        "expected": (date.fromisoformat(end) - date.fromisoformat(start)).days + 1,
+        "missing": missing_ranges(start, end, present),
+        "previous": {
+            "start": prev_start,
+            "end": prev_end,
+            "days": len(prev_present),
+            "missing": missing_ranges(prev_start, prev_end, prev_present),
+        },
+    }
+
+
 def placements(conn: sqlite3.Connection, start: str, end: str,
                campaigns_filter: list[str] | None) -> list[dict[str, Any]]:
     where, params = _camp_filter(campaigns_filter, "p.campaign_id")

@@ -271,11 +271,70 @@ function gapDays(ranges) {
     + Math.round((Date.parse(r[1]) - Date.parse(r[0])) / 86400000) + 1, 0);
 }
 
+/* Пропуски периода — один запрос на период и один текст для всех разделов.
+   Раньше об этом знал только «Обзор», и таблицы выглядели полными там, где
+   части дней в базе нет. */
+const gapsCache = new Map();
+async function periodGaps() {
+  const p = new URLSearchParams();
+  if (state.start) p.set('start', state.start);
+  if (state.end) p.set('end', state.end);
+  const key = (state.start || '') + '|' + (state.end || '');
+  if (!gapsCache.has(key)) gapsCache.set(key, await api('/api/gaps?' + p));
+  return gapsCache.get(key);
+}
+
+function daysSpan(start, end) {
+  return Math.round((Date.parse(end) - Date.parse(start)) / 86400000) + 1;
+}
+
+/* Сколько дней пропущено и сколько загружено: без второго числа «нет данных за 63 дня»
+   не отвечает на вопрос «а сколько их всего». */
+function gapCounts(ranges, loaded, expected) {
+  const missed = gapDays(ranges);
+  return {
+    missed,
+    loaded: loaded == null ? Math.max(0, (expected || 0) - missed) : loaded,
+    expected: expected || 0,
+  };
+}
+
+function dayCount(n) { return `${fmtInt(n)} ${plural(n, ['день', 'дня', 'дней'])}`; }
+
+// Тексты про неполноту — общие для «Обзора» и таблиц: разные формулировки про одни
+// и те же цифры читаются как разные данные.
+function currentGapText(ranges, loaded, expected, tail) {
+  const c = gapCounts(ranges, loaded, expected);
+  return `<b>Нет данных за ${dayCount(c.missed)}: ${gapText(ranges)}.</b>`
+    + ` Данные есть за ${dayCount(c.loaded)} из ${fmtInt(c.expected)} — ${tail}`;
+}
+
+function previousGapText(ranges, loaded, start, end) {
+  const c = gapCounts(ranges, loaded, start && end ? daysSpan(start, end) : 0);
+  return `<b>Сравнение неполное: в прошлом периоде ${fmtDate(start)}—${fmtDate(end)} нет данных за ${dayCount(c.missed)}: ${gapText(ranges)}.</b>`
+    + ` Данные есть за ${dayCount(c.loaded)} из ${fmtInt(c.expected)} — дельты «к прошлому периоду» могут быть искажены.`;
+}
+
+function gapsNotice(gaps) {
+  if (!gaps) return '';
+  const missing = gaps.missing || [];
+  const prev = gaps.previous || {};
+  const prevMissing = prev.missing || [];
+  // Пустое окно сравнения — это отсутствие данных, а не «неполнота»: дельт там нет.
+  const prevDays = prevMissing.length && (prev.days || 0) > 0 ? gapDays(prevMissing) : 0;
+  return (missing.length
+      ? notice(currentGapText(missing, gaps.days, gaps.expected, 'суммы и сравнение считаются только по загруженным дням.'))
+      : '')
+    + (prevDays ? notice(previousGapText(prevMissing, prev.days, prev.start, prev.end)) : '');
+}
+
 function gapText(ranges, limit = 3) {
   const parts = ranges.slice(0, limit).map((r) => (r[0] === r[1]
     ? fmtDate(r[0]) : `${fmtDate(r[0])}—${fmtDate(r[1])}`));
   const rest = ranges.length - limit;
-  return rest > 0 ? `${parts.join(', ')} и ещё ${rest}` : parts.join(', ');
+  return rest > 0
+    ? `${parts.join(', ')} и ещё ${rest} ${plural(rest, ['отрезок', 'отрезка', 'отрезков'])}`
+    : parts.join(', ');
 }
 
 /* ---------- KPI ---------- */
@@ -893,8 +952,8 @@ views.overview = async () => {
     <section class="lead-kpis" aria-label="Основные показатели рекламы">${cards.slice(0, 3).join('')}</section>
     <section class="activity-kpis" aria-label="Активность рекламы">${cards.slice(3).join('')}</section>
     ${data.data_range.min && data.data_range.min > data.period.start ? notice(`<b>Данные начинаются с ${fmtDate(data.data_range.min)}.</b> За более ранние дни отчётов в базе нет — они не показаны как нули.`) : ''}
-    ${gap.length ? notice(`<b>Нет данных за ${fmtInt(gapDayCount)} ${plural(gapDayCount, ['день', 'дня', 'дней'])}: ${gapText(gap)}.</b> Суммы и сравнение с прошлым периодом считаются только по загруженным дням.`) : ''}
-    ${prevGapDays ? notice(`<b>Сравнение неполное: в прошлом периоде ${fmtDate(data.period.previous.start)}—${fmtDate(data.period.previous.end)} нет данных за ${fmtInt(prevGapDays)} ${plural(prevGapDays, ['день', 'дня', 'дней'])}: ${gapText(prevGap)}.</b> Дельты «к прошлому периоду» могут быть искажены.`) : ''}
+    ${gap.length ? notice(currentGapText(gap, (data.coverage && data.coverage.days) || 0, data.period.days, 'суммы и сравнение считаются только по загруженным дням.')) : ''}
+    ${prevGapDays ? notice(previousGapText(prevGap, prevCoverage.days, data.period.previous.start, data.period.previous.end)) : ''}
     ${cur.orders === 0 ? notice('<b>В выбранном периоде нет заказов.</b> Это может быть нормально для узкого окна; проверьте даты и кампании.') : ''}
     <div class="grid-2 overview-charts">
       <div class="card">
@@ -952,6 +1011,7 @@ views.overview = async () => {
 };
 
 views.campaigns = async () => {
+  const gaps = await periodGaps();
   const allRows = await api('/api/campaigns?' + query());
   const q = (state.campaignSearch || '').trim().toLowerCase();
   const rows = allRows.filter(r => !q || [r.name, r.campaign_id].some(v => String(v ?? '').toLowerCase().includes(q)));
@@ -1000,11 +1060,13 @@ views.campaigns = async () => {
         ${withRoyalty && rows.some((r) => r.profit != null) ? `<span class="pill">Прибыль $${fmtMoney(rows.reduce((a, r) => a + (r.profit || 0), 0))}</span>` : ''}
         ${withRoyalty ? `<span class="pill">вне цели ${fmtInt(rows.filter((r) => r.target_status === 'bad').length)}</span>` : ''}
       </div>
+      ${gapsNotice(gaps)}
       <div id="cmp-table">${tableHtml('campaigns', cols, rows, { defaultSort: 'spend' })}</div>
     </div>`;
 };
 
 views.targets = async () => {
+  const gaps = await periodGaps();
   const kind = state.targetKind || 'positive';
   const p = query();
   p.set('kind', kind);
@@ -1028,6 +1090,7 @@ views.targets = async () => {
         <span class="pill">без показов ${fmtInt(idleCount)}</span>
         ${prevWindowPill()}
       </div>
+      ${gapsNotice(gaps)}
       <div id="tgt-table">${tableHtml('targets', [
         { key: 'targeting', label: 'Таргет / ключ', left: true, render: (r) => `<div style="max-width:300px"><div style="overflow:hidden;text-overflow:ellipsis" title="${esc(r.targeting_raw || r.targeting || '')}">${esc(r.targeting || '—')}</div><span class="tag${r.is_negative ? ' neg' : ''}">${esc(matchLabel(r.match_type) !== '—' ? matchLabel(r.match_type) : (r.kind || '—'))}</span></div>` },
         { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => campaignLink(r.campaign_id, r.campaign_name) },
@@ -1057,6 +1120,7 @@ views.targets = async () => {
 };
 
 views.terms = async () => {
+  const gaps = await periodGaps();
   const p = query();
   if (state.termSearch) p.set('q', state.termSearch);
   if (state.termOrders) p.set('orders_only', 'true');
@@ -1071,6 +1135,7 @@ views.terms = async () => {
         <span class="pill">${rows.length} терминов</span>
         ${prevWindowPill()}
       </div>
+      ${gapsNotice(gaps)}
       <div id="term-table">${tableHtml('terms', [
         { key: 'search_term', label: 'Поисковый термин', left: true, render: (r) => `<div style="max-width:300px"><div style="overflow:hidden;text-overflow:ellipsis">${esc(r.search_term || '—')}</div><span class="tag">${esc(r.match_type || '—')}</span></div>` },
         { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => campaignLink(r.campaign_id, r.campaign_name) },
@@ -1087,6 +1152,7 @@ views.terms = async () => {
 };
 
 views.adgroups = async () => {
+  const gaps = await periodGaps();
   const rows = await api('/api/adgroups?' + query());
   const maxSpend = Math.max(...rows.map((r) => r.spend || 0), 1);
   const idle = rows.filter((r) => r.idle).length;
@@ -1096,6 +1162,7 @@ views.adgroups = async () => {
         <span class="pill">${fmtInt(rows.length)} ${plural(rows.length, ['группа', 'группы', 'групп'])}</span>
         <span class="pill">без показов ${fmtInt(idle)}</span>
       </div>
+      ${gapsNotice(gaps)}
       ${tableHtml('adgroups', [
         { key: 'name', label: 'Группа объявлений', left: true, render: (r) => `<div class="cell-name"><span class="dot ${esc(r.state || '')}"></span><div><div class="nm">${esc(r.name || r.ad_group_id)}</div><div class="mono">${esc(r.ad_group_id || '')}</div></div></div>` },
         { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => campaignLink(r.campaign_id, r.campaign_name) },
@@ -1116,6 +1183,7 @@ views.adgroups = async () => {
 };
 
 views.placements = async () => {
+  const gaps = await periodGaps();
   const rows = await api('/api/placements?' + query());
   const byType = {};
   rows.forEach((r) => {
@@ -1141,6 +1209,7 @@ views.placements = async () => {
     </div>
     <div class="card">
       <div class="card-head"><div><div class="card-title">По кампаниям и размещениям</div></div></div>
+      ${gapsNotice(gaps)}
       ${tableHtml('placements', [
         { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => `<div class="cell-name"><span class="dot"></span><div>${campaignLink(r.campaign_id, r.campaign_name)}<div class="mono">${esc(r.campaign_id || '')}</div></div></div>` },
         { key: 'placement', label: 'Размещение', left: true, render: (r) => `<span class="tag" title="${esc(r.placement_raws || r.placement)}">${esc(r.placement)}</span>` },
@@ -1157,6 +1226,7 @@ views.placements = async () => {
 };
 
 views.products = async () => {
+  const gaps = await periodGaps();
   const rows = await api('/api/products?' + query());
   const maxSpend = Math.max(...rows.map((r) => r.spend || 0), 1);
   const withRoyalty = rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
@@ -1196,6 +1266,7 @@ views.products = async () => {
   return `
     <div class="card" style="margin-top:16px">
       <div class="card-head"><div><div class="card-title">ASIN</div><div class="card-sub">товары, которые рекламировались</div></div></div>
+      ${gapsNotice(gaps)}
       ${tableHtml('products', cols, rows, { defaultSort: 'spend' })}
     </div>`;
 };

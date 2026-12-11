@@ -969,6 +969,21 @@ window.LocalAPI = (() => {
   // Группы объявлений: факты лежат отдельным разрезом (adgroup_day), в другие
   // представления не входят. Настройки группы (ставка по умолчанию, статус)
   // берём из справочника, название кампании — из карты кампаний.
+  // Пропуски дней — тем же правилом, что app/queries.py::gaps: дни берём из
+  // фактов кампаний по всему кабинету, фильтр кампаний на покрытие не влияет.
+  function gapsView(params) {
+    const { start, end } = windowOf(params);
+    const present = distinctDays((DATA.facts.campaign_day || []).filter((r) => inWindow(r[0], start, end)));
+    const prev = previousWindow(start, end);
+    const prevPresent = distinctDays((DATA.facts.campaign_day || []).filter((r) => inWindow(r[0], prev.start, prev.end)));
+    return {
+      start, end, days: present.size, expected: daysBetween(start, end),
+      missing: missingRanges(start, end, present),
+      previous: { start: prev.start, end: prev.end, days: prevPresent.size,
+                  missing: missingRanges(prev.start, prev.end, prevPresent) },
+    };
+  }
+
   function adgroupsView(params) {
     const { start, end } = windowOf(params);
     const picked = pickedCampaigns(params);
@@ -1184,6 +1199,7 @@ window.LocalAPI = (() => {
       case '/api/campaigns': return campaignsView(params);
       case '/api/targets': return targetsView(params);
       case '/api/terms': return termsView(params);
+      case '/api/gaps': return gapsView(params);
       case '/api/adgroups': return adgroupsView(params);
       case '/api/placements': return placementsView(params);
       case '/api/products': return productsView(params);
