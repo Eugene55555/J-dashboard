@@ -159,7 +159,7 @@ test('static gate: pauses after repeated failures and clears the counter on succ
     h.els['#gate-form'].onsubmit({preventDefault() {}});
     await waitFor(() => h.els['#gate-error'].textContent !== '');
   }
-  const state = JSON.parse(h.local.get('jd_gate_fails'));
+  const state = JSON.parse(h.local.get('jd_gate_fails:default'));
   assert.equal(state.fails, 4);
   assert.match(h.els['#gate-error'].textContent, /Следующая попытка через 1 с/);
 
@@ -175,5 +175,5 @@ test('static gate: pauses after repeated failures and clears the counter on succ
   h.els['#gate-error'].textContent = '';
   h.els['#gate-form'].onsubmit({preventDefault() {}});
   assert.equal((await pending).meta.date_max, '2026-11-02');
-  assert.equal(h.local.has('jd_gate_fails'), false);
+  assert.equal(h.local.has('jd_gate_fails:default'), false);
 });

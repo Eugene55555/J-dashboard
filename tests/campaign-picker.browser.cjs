@@ -14,7 +14,7 @@ before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
 // No server, database, external requests or credentials. Exercise the real boot and render.
-async function fixture(t, viewport = {width: 1280, height: 800}) {
+async function fixture(t, viewport = {width:1280, height:800}, seed = {}) {
   const page = await browser.newPage({viewport});
   t.after(() => page.close());
   const errors = [];
@@ -38,14 +38,34 @@ async function fixture(t, viewport = {width: 1280, height: 800}) {
     errors.push(`Unexpected request: ${url}`);
     return route.abort();
   });
-  await page.addInitScript(() => {
-    if (!localStorage.getItem('jd_state')) localStorage.setItem('jd_state', JSON.stringify({view:'campaigns', filtersOpen:true}));
-  });
+  await page.addInitScript((seedData) => {
+    // Ключ без метки сайта — состояние прежней версии, оно не должно читаться.
+    if (seedData.legacy) localStorage.setItem('jd_state', JSON.stringify(seedData.legacy));
+    if (!localStorage.getItem('jd_state:J')) {
+      localStorage.setItem('jd_state:J', JSON.stringify(seedData.own ?? {view:'campaigns', filtersOpen:true}));
+    }
+  }, seed);
   await page.goto(origin);
   await page.locator('#cmp-search').waitFor();
   return page;
 }
-const prefs = page => page.evaluate(() => JSON.parse(localStorage.getItem('jd_state')));
+// Общий код живёт на одном origin с кабинетом Димона, поэтому ключ помечен сайтом (brand-mark).
+const prefs = page => page.evaluate(() => JSON.parse(localStorage.getItem('jd_state:J')));
+
+// Кабинеты Жени и Димона живут на одном origin, поэтому состояние одного
+// кабинета раньше применялось в другом: чужой id кампании не совпадал ни с чем
+// и кабинет показывал нули. Проверяем оба пути — общий ключ и чужой id.
+test('состояние другого кабинета и чужой id кампании не дают нулевой отчёт', async t => {
+  const foreign = '64361514772856';   // кампания из кабинета Димона
+  const page = await fixture(t, {width:1280, height:800}, {
+    legacy: {view:'campaigns', filtersOpen:true, all:false, selected:[foreign]},
+    own:    {view:'campaigns', filtersOpen:true, all:false, selected:[foreign]},
+  });
+  assert.equal(await page.locator('#view tbody tr').count(), 60, 'показаны все кампании аккаунта');
+  const saved = await prefs(page);
+  assert.deepEqual(saved.selected, [], 'чужой id вычищен из состояния');
+  assert.equal(saved.all, true, 'пустой фильтр снят — кабинет снова показывает всё');
+});
 
 test('Только эта applies a single result immediately and survives reload', async t => {
   const page = await fixture(t);

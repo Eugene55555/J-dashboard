@@ -22,7 +22,16 @@ const state = {
   chartDataOpen: false,
 };
 
-const STORE_KEY = 'jd_state';
+// Кабинеты Жени и Димона живут на одном origin (eugene55555.github.io), а
+// localStorage общий для всего origin целиком. Без метки сайта фильтр кампаний,
+// выбранный в одном кабинете, применяется в другом — и тот показывает нули,
+// потому что id кампании чужого аккаунта ни с чем не совпадает.
+const JD_SITE = (() => {
+  try { return (document.querySelector('.brand-mark').textContent || '').trim() || 'default'; }
+  catch (err) { return 'default'; }   // тесты без DOM и нестандартные окружения
+})();
+const STORE_KEY = `jd_state:${JD_SITE}`;
+const ACCOUNT_KEY = `jd_account:${JD_SITE}`;
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (e) { return {}; }
@@ -1616,11 +1625,22 @@ function afterRender() {
 /* ---------- meta / picker ---------- */
 function rememberAccount(id) {
   state.account = id;
-  try { localStorage.setItem('jd_account', id); } catch (err) { /* раздел остаётся рабочим без записи предпочтения */ }
+  try { localStorage.setItem(ACCOUNT_KEY, id); } catch (err) { /* раздел остаётся рабочим без записи предпочтения */ }
 }
 
 async function loadMeta() {
   state.meta = await api('/api/meta');
+  // В сохранённом фильтре мог остаться id чужого или удалённого аккаунта:
+  // такой фильтр не совпадает ни с одной кампанией и превращает кабинет в нули.
+  // Оставляем только кампании текущего аккаунта.
+  const known = new Set(state.meta.campaigns.map((c) => c.campaign_id));
+  const kept = [...state.selected].filter((id) => known.has(id));
+  if (kept.length !== state.selected.size) {
+    state.selected = new Set(kept);
+    // Фильтр, не совпавший ни с одной кампанией, — не фильтр: показываем весь кабинет.
+    if (!kept.length) state.all = true;
+    savePrefs();
+  }
   const acct = state.meta.account;
   rememberAccount(acct.id);
   const select = $('#account-select');
@@ -1841,7 +1861,7 @@ function bindChrome() {
 }
 
 async function boot() {
-  try { state.account = localStorage.getItem('jd_account') || null; } catch (err) { /* необязательная настройка */ }
+  try { state.account = localStorage.getItem(ACCOUNT_KEY) || null; } catch (err) { /* необязательная настройка */ }
   bindChrome();
   const prefs = loadPrefs();
   const hasStaticKdp = Boolean(window.J_STATIC && window.LocalAPI);

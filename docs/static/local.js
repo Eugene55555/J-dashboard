@@ -10,7 +10,13 @@ window.LocalAPI = (() => {
   // Счётчик неудачных попыток на воротах. Живёт в localStorage, чтобы
   // перезагрузка страницы его не обнуляла. Это защита от ручного перебора:
   // офлайн-атаку на шифротекст ограничивает только стоимость PBKDF2.
-  const GATE_KEY = 'jd_gate_fails';
+  // Метка сайта: оба кабинета делят origin, поэтому общий счётчик пауз
+  // блокировал бы вход в один кабинет из-за неудачных попыток в другом.
+  const SITE = (() => {
+    try { return (document.querySelector('.brand-mark').textContent || '').trim() || 'default'; }
+    catch (err) { return 'default'; }   // тесты без DOM и нестандартные окружения
+  })();
+  const GATE_KEY = `jd_gate_fails:${SITE}`;
   const GATE_FREE_TRIES = 3;   // первые попытки без паузы
   const GATE_MAX_DELAY = 30;   // максимальная пауза, секунды
 

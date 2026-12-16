@@ -135,7 +135,7 @@ test('Недостаточно места для сессии: не показы
   assert.match(await page.getByRole('status').innerText(), /хранилищ|сохранять данные/i);
   assert.equal(await page.locator('.shell').isVisible(), false);
   assert.equal(await page.locator('#gate-password').inputValue(), '');
-  assert.equal(await page.evaluate(() => localStorage.getItem('jd_gate_fails')), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem('jd_gate_fails:J')), null);
 });
 
 async function openedDashboard(t, width, height = 860) {
