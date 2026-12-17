@@ -52,7 +52,9 @@ test('журнал: рендер порциями, поиск и фильтры 
 
   // «Показать ещё» растит показанную часть от фактической, не от нулевой базы.
   run(`state.changesShown = Math.max(CHANGES_CHUNK, state.changesShown || 0) + CHANGES_CHUNK;`);
+  run(`state.meta={history_through:'2026-12-16T22:16:18+00:00'}`);
   const more = await run('views.changes()');
+  assert.match(more, /16.12.2026.*14:16.*Лос-Анджелес/);
   assert.equal((more.match(/class="chg"/g) || []).length, 400, 'после кнопки — 400 карточек');
   assert.match(more, /Показано 400 из 450/);
 

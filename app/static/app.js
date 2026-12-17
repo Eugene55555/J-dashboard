@@ -1293,6 +1293,14 @@ views.products = async () => {
     </div>`;
 };
 
+function historyStamp(value) {
+  const date = value && new Date(value);
+  if (!date || !Number.isFinite(date.getTime())) return 'Время проверки истории неизвестно';
+  const text = date.toLocaleString('ru-RU', {timeZone: 'America/Los_Angeles',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
+  return `История проверена по ${text} · Лос-Анджелес`;
+}
+
 views.changes = async () => {
   const p = query();
   if (state.changeSearch) p.set('q', state.changeSearch);
@@ -1353,6 +1361,7 @@ views.changes = async () => {
 
   return `
     <div class="card" style="margin-top:16px">
+      <div class="sub" id="history-through" style="margin-bottom:12px">${esc(historyStamp(state.meta?.history_through))}</div>
       <div class="table-tools">
         <input class="search" id="chg-search" placeholder="Поиск: поле, объект, кампания…" value="${esc(state.changeSearch || '')}">
         <select class="select" id="chg-group" aria-label="Что менялось">

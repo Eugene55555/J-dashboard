@@ -33,6 +33,8 @@ SHARED = (
     "ingest/cli.py",
     "ingest/detect.py",
     "ingest/history.py",
+    "ingest/daily_history.py",
+    "tests/test_daily_history.py",
     "ingest/kdp.py",
     "ingest/load.py",
     "ingest/schema.sql",

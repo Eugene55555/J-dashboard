@@ -189,7 +189,9 @@ def api_accounts():
 
 @app.get("/api/meta")
 def api_meta(acc: Account = Depends(current_account), conn=Depends(db)):
+    from ingest.daily_history import through
     data = queries.meta(conn)
+    data["history_through"] = through(conn, acc)
     data["account"] = {
         "id": acc.id,
         "name": acc.label,
