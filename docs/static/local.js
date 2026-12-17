@@ -1214,6 +1214,7 @@ window.LocalAPI = (() => {
       coverage_days: DATA.meta.coverage_days
         || new Set(DATA.facts.campaign_day.map((r) => r[0])).size,
       changes_min: DATA.meta.changes_min || null,
+      history_through: DATA.meta.history_through || null,
       last_run: DATA.runs[0] || null,
       counts: DATA.meta.counts,
       targets: DATA.meta.targets,
