@@ -955,9 +955,10 @@ window.LocalAPI = (() => {
     'TOP OF SEARCH OFF-AMAZON': 'Top of Search',
     'REST OF SEARCH ON-AMAZON': 'Rest of Search',
     'REST OF SEARCH OFF-AMAZON': 'Rest of Search',
-    'DETAIL PAGE ON-AMAZON': 'Product page',
-    'DETAIL PAGE OFF-AMAZON': 'Product page',
-    'PRODUCT_PAGES': 'Product page',
+    'DETAIL PAGE ON-AMAZON': 'Product Pages',
+    'DETAIL PAGE OFF-AMAZON': 'Product Pages',
+    'PRODUCT_PAGES': 'Product Pages',
+    'PRODUCT PAGE': 'Product Pages',
     'OTHER ON-AMAZON': 'Другие размещения',
     'OTHER OFF-AMAZON': 'Другие размещения',
     'TOP_OF_SEARCH': 'Top of Search',
@@ -1205,10 +1206,13 @@ window.LocalAPI = (() => {
   }
 
   function meta() {
+    const source=window.Business?.sourceFor(DATA);
     return {
       campaigns: DATA.campaigns.map((c) => ({
         campaign_id: c.campaign_id, name: c.name, state: c.state, budget: c.budget,
       })),
+      businessStart: source?.start && [source.start,DATA.meta.date_min].sort()[1],
+      businessEnd: source?.end && [source.end,DATA.meta.date_max].sort()[0],
       date_min: DATA.meta.date_min,
       date_max: DATA.meta.date_max,
       coverage_days: DATA.meta.coverage_days
@@ -1246,5 +1250,10 @@ window.LocalAPI = (() => {
     }
   }
 
-  return { handle, load };
+  function showBusiness(el,start,end) {
+    const source={data:DATA,rate:datedRates().at};
+    const redraw=()=>window.Business.render(el,source,start,end,redraw);
+    redraw();
+  }
+  return { handle, load, showBusiness };
 })();

@@ -148,9 +148,13 @@ function setPeriod(preset) {
   state.preset = preset;
   state.changesShown = 0;
   setDateError('');
-  const today = state.today || todayISO();
-  if (preset === 'month') { state.start = monthStart(today); state.end = today; }
+  const today = (state.view === 'business' && state.meta?.businessEnd) || state.today || todayISO();
+  if (preset === 'yesterday') { state.start = state.end = isoAdd(today,-1); }
+  else if (preset === 'month') { state.start = monthStart(today); state.end = today; }
   else if (preset === 'prev_month') { [state.start, state.end] = prevMonthRange(today); }
+  else if (preset === 'all' && state.view === 'business' && state.meta?.businessStart) {
+    state.start = state.meta.businessStart; state.end = state.meta.businessEnd;
+  }
   else if (preset === 'all') {
     // Весь загруженный период: от первого дня в базе до последнего.
     const meta = state.meta || {};
@@ -200,12 +204,13 @@ function setDateError(text) {
 }
 
 const TITLES = {
+  business: ['Доходность', 'Весь аккаунт · реклама и продажи KDP'],
   overview: ['Обзор', 'Ключевые показатели и динамика по дням'],
   campaigns: ['Кампании', 'Бюджеты, стратегии и результаты по каждой кампании'],
   targets: ['Ключи и цели', 'Ставки, статусы и эффективность таргетов'],
   terms: ['Поисковые термины', 'Реальные запросы покупателей'],
   adgroups: ['Группы объявлений', 'Настройки групп и результаты внутри кампаний'],
-  placements: ['Размещения', 'Top of Search, Rest of Search, Product Pages'],
+  placements: ['Размещения', 'Top of Search, Rest of Search, Product Pages · Other — прочие места показа'],
   products: ['Товары', 'Эффективность по ASIN'],
   changes: ['Изменения', 'Что и когда менялось в аккаунте'],
   kdp: ['KDP и роялти', 'Продажи, выручка и роялти по дням · весь аккаунт'],
@@ -234,7 +239,7 @@ function applyFiltersVisibility() {
     label.textContent = compactNav ? (b.dataset.short || b.dataset.full) : b.dataset.full;
   });
   $('.filters').classList.toggle('hidden', mobile && !state.filtersOpen);
-  const datesOnly = state.view === 'data' || state.view === 'kdp';
+  const datesOnly = ['data','kdp','business'].includes(state.view);
   $('.filters').classList.toggle('dates-only', datesOnly);
   const toggle = $('#filters-toggle');
   if (toggle) {
@@ -255,8 +260,9 @@ document.addEventListener('click', (e) => {
 });
 
 function setView(view) {
+  const dateAnchorChanged = (state.view === 'business') !== (view === 'business');
   state.view = view;
-  if (state.preset === 'all' && state.meta) setPeriod('all');
+  if (state.meta && (state.preset === 'all' || (dateAnchorChanged && state.preset !== 'custom'))) setPeriod(state.preset);
   paintChrome(view);
   savePrefs();
   render();
@@ -831,9 +837,9 @@ const FIELD_LABELS = {
   STATUS: 'статус', BID_AMOUNT: 'ставка', DEFAULT_BID_AMOUNT: 'ставка группы',
   BUDGET_AMOUNT: 'бюджет', IN_BUDGET: 'в бюджете', NAME: 'название', CREATED: 'создание',
   SMART_BIDDING_STRATEGY: 'стратегия', START_DATE: 'дата старта', END_DATE: 'дата конца',
-  PLACEMENT_TOP: 'надбавка · Top of Search', PLACEMENT_DETAIL_PAGE: 'надбавка · Product page',
+  PLACEMENT_TOP: 'надбавка · Top of Search', PLACEMENT_DETAIL_PAGE: 'надбавка · Product Pages',
   PLACEMENT_REST_OF_SEARCH: 'надбавка · Rest of Search',
-  PLACEMENT_PRODUCT_PAGE: 'надбавка · Product page',
+  PLACEMENT_PRODUCT_PAGE: 'надбавка · Product Pages',
 };
 const TYPE_LABELS = {
   CAMPAIGN: 'кампания', AD_GROUP: 'группа', AD: 'объявление', KEYWORD: 'ключ',
@@ -935,7 +941,7 @@ views.overview = async () => {
     const adsR = totals.ads_royalty && totals.ads_royalty.sum != null ? totals.ads_royalty.sum : null;
     const organic = totals.organic_royalty;
     royaltyCards = `
-    <div class="kpi"><div class="label">Роялти всего · KDP</div><div class="value">$${fmtMoney(all)}</div>
+    <div class="kpi"><div class="label">Роялти всего · KDP (оценка по заказам)</div><div class="value">$${fmtMoney(all)}</div>
       <div class="delta"></div><div class="sub">весь аккаунт · реклама ${adsR == null ? '—' : '$' + fmtMoney(adsR)}${organic == null ? '' : ' · органика $' + fmtMoney(organic)}</div></div>
     <div class="kpi"><div class="label">ACOS роялти · всего</div><div class="value">${fmtPct(totals.acos_royalty, 1)}</div>
       <div class="delta"></div><div class="sub">Расход аккаунта / все роялти</div></div>
@@ -1204,6 +1210,10 @@ views.adgroups = async () => {
     </div>`;
 };
 
+function placementCaption(label) {
+  return label === 'Другие размещения' ? 'Other — другие размещения' : label;
+}
+
 views.placements = async () => {
   const gaps = await periodGaps();
   const rows = await api('/api/placements?' + query());
@@ -1223,18 +1233,20 @@ views.placements = async () => {
   return `
     <div class="kpis placement-kpis">
       ${totals.map((t) => `<div class="kpi">
-        <div class="label">${esc(t.placement)}</div>
+        <div class="label">${esc(placementCaption(t.placement))}</div>
         <div class="value">$${fmtMoney(t.spend)}</div>
         <div class="delta"><span style="color:var(--muted)">${fmtInt(t.clicks)} ${plural(t.clicks, ['клик','клика','кликов'])} · ${fmtInt(t.orders)} ${plural(t.orders, ['заказ','заказа','заказов'])}</span></div>
         <div class="sub">ACOS ${fmtPct(t.acos, 1)} · ROAS ${fmtRoas(t.roas)}</div>
       </div>`).join('') || '<div class="empty">Нет данных о размещениях</div>'}
     </div>
     <div class="card">
-      <div class="card-head"><div><div class="card-title">По кампаниям и размещениям</div></div></div>
+      <div class="card-head"><div><div class="card-title">По кампаниям и размещениям</div>
+        <div class="card-sub">Other — места показа, которые Amazon не уточняет в отчёте. Их нельзя однозначно отнести к Rest of Search.</div>
+      </div></div>
       ${gapsNotice(gaps)}
       ${tableHtml('placements', [
         { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => `<div class="cell-name"><span class="dot"></span><div>${campaignLink(r.campaign_id, r.campaign_name)}<div class="mono">${esc(r.campaign_id || '')}</div></div></div>` },
-        { key: 'placement', label: 'Размещение', left: true, render: (r) => `<span class="tag" title="${esc(r.placement_raws || r.placement)}">${esc(r.placement)}</span>` },
+        { key: 'placement', label: 'Размещение', left: true, render: (r) => `<span class="tag" title="${esc(r.placement_raws || r.placement)}">${esc(placementCaption(r.placement))}</span>` },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
@@ -1386,6 +1398,7 @@ views.changes = async () => {
     </div></div></div>`;
 };
 
+views.business = async () => '<div class="biz" id="business-root"></div>';
 views.kdp = async () => {
   // KDP относится ко всему аккаунту, поэтому выбор кампаний и статуса сюда не передаём.
   const p = new URLSearchParams();
@@ -1508,6 +1521,7 @@ views.data = async () => {
 /* ---------- render ---------- */
 function subtitle() {
   const base = TITLES[state.view][1];
+  if (state.view === 'business' && state.meta?.businessEnd) return `${base} · общий период по ${fmtDate(state.meta.businessEnd)} · Ads по ${fmtDate(state.meta.date_max)}`;
   const max = state.meta && state.meta.date_max;
   if (!max) return base;
   const tail = max === todayISO() ? `данные по ${fmtDate(max)}` : `<b style="color:#ffd48a">данные по ${fmtDate(max)}</b>`;
@@ -1557,6 +1571,7 @@ function bindSearch(selector, field, extra = null) {
 }
 
 function afterRender() {
+  if (state.view === 'business') window.LocalAPI.showBusiness($('#business-root'),state.start,state.end);
   if (state.view === 'overview') {
     const canvas = $('#main-chart');
     if (canvas && overviewSeries) {
@@ -1919,6 +1934,10 @@ async function boot() {
   }
   try {
     await loadMeta();
+    if (state.meta.businessStart && window.Business) {
+      $('#nav-business')?.classList.remove('hidden');
+      if (!prefs.view) { state.view = 'business'; setPeriod(state.preset); }
+    } else if (state.view === 'business') state.view = 'overview';
     if (state.preset === 'custom' && state.start && state.end && state.start <= state.end) {
       $('#date-start').value = state.start;
       $('#date-end').value = state.end;

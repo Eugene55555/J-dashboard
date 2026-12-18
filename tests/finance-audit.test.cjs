@@ -52,7 +52,7 @@ test('Ads: baseline before the first applicable rate, inclusive dated changes, l
 // Exercise the internal contract used by the journal without adding a public API route.
 async function rowEstimator(data) {
   const ctx = vm.createContext({window:{J_STATIC:{}}, fetch:async()=>({json:async()=>data}), URL});
-  vm.runInContext(source.replace('return { handle, load };', 'return { handle, load, royaltyFromProductRows };'), ctx);
+  vm.runInContext(source.replace('return { handle, load, showBusiness };', 'return { handle, load, showBusiness, royaltyFromProductRows };'), ctx);
   await ctx.window.LocalAPI.load();
   return ctx.window.LocalAPI.royaltyFromProductRows;
 }

@@ -26,6 +26,10 @@
     <div class="side-body" id="section-drawer">
     <nav class="nav" id="nav" aria-label="Разделы кабинета">
       <div class="nav-label">Аналитика</div>
+      <button data-view="business" data-short="Бизнес" id="nav-business" class="hidden">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 4v16h18M6 15l5-6 4 3 6-8m-6 0h6v6"/></svg>
+        <span class="nav-text">Доходность</span>
+      </button>
       <button data-view="overview" data-short="Обзор">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg>
         <span class="nav-text">Обзор</span>
@@ -103,10 +107,15 @@
     <section class="filters" id="dashboard-filters" aria-label="Фильтры отчёта">
       <div class="filter-field field-presets"><span class="field-caption">Быстрый выбор</span>
       <div class="seg" id="presets" role="group" aria-label="Быстрый выбор периода">
-        <button data-preset="1">1 день</button>
+        <button data-preset="1">Последний день</button>
+        <button data-preset="yesterday">Днём ранее</button>
+        <button data-preset="3">3 дня</button>
+        <button data-preset="5">5 дней</button>
         <button data-preset="7" class="active">7 дней</button>
         <button data-preset="14">14 дней</button>
         <button data-preset="30">30 дней</button>
+        <button data-preset="60">60 дней</button>
+        <button data-preset="90">90 дней</button>
         <button data-preset="month">Этот месяц</button>
         <button data-preset="prev_month">Прошлый месяц</button>
         <button data-preset="all">За все время</button>

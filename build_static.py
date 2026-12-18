@@ -97,11 +97,16 @@ def write_ui(out_dir: Path, *, encrypted: bool) -> None:
     (assets / "local.js").write_text((STATIC_SRC / "local.js").read_text(encoding="utf-8"), encoding="utf-8")
     (assets / "favicon.svg").write_text((STATIC_SRC / "favicon.svg").read_text(encoding="utf-8"), encoding="utf-8")
 
+    for name in ('business.js', 'books.js', 'business.css'):
+        (assets / name).write_bytes((STATIC_SRC / name).read_bytes())
     html = (STATIC_SRC / "index.html").read_text(encoding="utf-8")
+    html = html.replace('</head>', '<link rel="stylesheet" href="static/business.css"></head>')
     html = html.replace('href="/static/style.css"', 'href="static/style.css"')
     html = html.replace('href="/static/favicon.svg"', 'href="static/favicon.svg"')
     html = html.replace('<script src="/static/app.js"></script>',
                         '<script>window.J_STATIC = { dataUrl: "data.json" };</script>\n'
+                        '<script src="static/business.js"></script>\n'
+                        '<script src="static/books.js"></script>\n'
                         '<script src="static/local.js"></script>\n'
                         '<script src="static/app.js"></script>')
     html = html.replace('<meta name="viewport"',
@@ -119,7 +124,7 @@ def write_ui(out_dir: Path, *, encrypted: bool) -> None:
         version = hashlib.sha256((out_dir / "data.json").read_bytes()).hexdigest()[:12]
         html = html.replace('dataUrl: "data.json"', f'dataUrl: "data.json?v={version}"')
     assert "J_STATIC" in html and 'href="static/style.css"' in html
-    for name in ("style.css", "app.js", "local.js", "favicon.svg"):
+    for name in ("style.css", "app.js", "local.js", "favicon.svg", "business.js", "books.js", "business.css"):
         version = hashlib.sha256((assets / name).read_bytes()).hexdigest()[:12]
         html = html.replace(f'"static/{name}"', f'"static/{name}?v={version}"')
     (out_dir / "index.html").write_text(html, encoding="utf-8")
@@ -243,6 +248,9 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
     }
     if kdp is not None:
         payload['kdp'] = kdp
+        orders_path = KDP_SNAPSHOT.with_name('orders.json')
+        if orders_path.is_file():
+            payload['orders'] = json.loads(orders_path.read_text(encoding='utf-8'))
 
     plain_path = out_dir / "data.json"
     enc_path = out_dir / "data.enc.json"

@@ -7,17 +7,16 @@ from typing import Any
 
 METRICS = ("impressions", "clicks", "spend", "orders", "sales", "units")
 
-# Как эти размещения называются в кабинете Amazon Ads. «Другие размещения»
-# (OTHER) — отдельная позиция кабинета со своим множителем, а не Rest of Search.
+# В отчёте Amazon категория Other не даёт разбивки по конкретным местам показа.
 PLACEMENT_LABELS = {
     "TOP OF SEARCH ON-AMAZON": "Top of Search",
     "TOP OF SEARCH OFF-AMAZON": "Top of Search",
     "REST OF SEARCH ON-AMAZON": "Rest of Search",
     "REST OF SEARCH OFF-AMAZON": "Rest of Search",
-    "DETAIL PAGE ON-AMAZON": "Product page",
-    "DETAIL PAGE OFF-AMAZON": "Product page",
-    "PRODUCT_PAGES": "Product page",
-    "PRODUCT PAGE": "Product page",
+    "DETAIL PAGE ON-AMAZON": "Product Pages",
+    "DETAIL PAGE OFF-AMAZON": "Product Pages",
+    "PRODUCT_PAGES": "Product Pages",
+    "PRODUCT PAGE": "Product Pages",
     "OTHER ON-AMAZON": "Другие размещения",
     "OTHER OFF-AMAZON": "Другие размещения",
     "TOP_OF_SEARCH": "Top of Search",

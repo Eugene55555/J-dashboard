@@ -590,6 +590,7 @@ tbody tr:last-child td { border-bottom: 0; }
 /* Период применим к покрытию, но не к списку запусков и общим итогам. */
 .filters.dates-only :is(.picker, .spacer, #status-filter) { display: none; }
 .placement-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.placement-kpis .label { text-transform: none; letter-spacing: normal; font-size: 12px; }
 .data-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .data-kpis .data-span { font-size: 17px; white-space: normal; }
 .table-section { scroll-margin-top: 16px; }
