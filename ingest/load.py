@@ -161,14 +161,22 @@ def load_activity(
     rows: Iterable[dict[str, Any]],
     source: str,
     loaded_at: str,
+    currency: str | None = None,
 ) -> int:
-    """Загрузить строки отчёта, сложив дубликаты по зерну."""
+    """Загрузить строки отчёта, сложив дубликаты по зерну.
+
+    currency ограничивает импорт одним рынком. Обычный отчёт US-профиля
+    может включать и Австралию того же рекламного аккаунта.
+    """
     table = FACT_TABLES[kind]
     keys = FACT_KEYS[kind]
+    expected = (currency or "").strip().upper() or None
     grouped: dict[tuple, dict[str, Any]] = {}
     for raw in rows:
         row = _report_row(raw)
         if not row["date"] or not row["campaign_id"]:
+            continue
+        if expected and row["currency"].strip().upper() != expected:
             continue
         key = tuple(row[k] for k in keys)
         slot = grouped.get(key)
@@ -178,6 +186,8 @@ def load_activity(
             slot["loaded_at"] = loaded_at
             grouped[key] = slot
         else:
+            if slot["currency"] != row["currency"]:
+                raise ValueError(f"Разные валюты одной строки {kind}: {key}")
             for metric in METRICS:
                 slot[metric] += row[metric]
     if not grouped:
@@ -194,6 +204,7 @@ def load_activity(
     conn.commit()
     if kind == "product_day":
         _sync_product_names(conn, grouped.values())
+    if kind in ("campaign_day", "product_day"):
         _sync_campaign_identities(conn, grouped.values())
     return len(grouped)
 
@@ -839,12 +850,27 @@ def finish_run(conn: sqlite3.Connection, run_id: str, files: int, rows: int, sta
     conn.commit()
 
 
+def _account_currency(folder: Path) -> str | None:
+    """Валюта профиля из account.json выгрузки (USD для US-кабинета)."""
+    path = folder / "account.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    profile = data.get("profile") if isinstance(data, dict) else None
+    code = str((profile or {}).get("currencyCode") or "").strip().upper()
+    return code or None
+
+
 def import_folder(conn: sqlite3.Connection, folder: Path, run_id: str) -> dict[str, Any]:
     """Главный вход: папка с любыми отчётами Amazon Ads."""
     from .detect import scan_folder
 
     snapshot_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     first_import = conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] <= 1
+    currency = _account_currency(folder)
     found = scan_folder(folder)
     stats: dict[str, Any] = defaultdict(int)
     details = []
@@ -856,13 +882,21 @@ def import_folder(conn: sqlite3.Connection, folder: Path, run_id: str) -> dict[s
             continue
         if item["category"] == "activity":
             loaded_by_kind = {}
+            # Отдельная AU-выгрузка тоже содержит USD. Не перезаписываем
+            # ею основной рынок. В штатной US-выгрузке берём оба рынка.
+            allowed = {"USD", "AUD"} if currency == "USD" else {currency}
+            activity = [raw for raw in item["rows"] if not currency or
+                        (_text(raw.get("budgetCurrency.value")) or "USD").strip().upper() in allowed]
+            skipped_currency = len(item["rows"]) - len(activity)
             for dataset in kind:
                 loaded_by_kind[dataset] = load_activity(
-                    conn, dataset, item["rows"], f"file:{item['path'].name}", snapshot_at
+                    conn, dataset, activity, f"file:{item['path'].name}", snapshot_at
                 )
                 stats["facts"] += loaded_by_kind[dataset]
                 stats[f"fact_{dataset}"] += loaded_by_kind[dataset]
+            stats["skipped_currency"] += skipped_currency
             details.append({"file": item["path"].name, "kind": kind, "rows": len(item["rows"]),
+                            "currency": currency, "skipped_currency": skipped_currency,
                             "loaded": loaded_by_kind})
         elif item["category"] == "settings" or item["category"] == "negative":
             result = load_settings(conn, kind, item["rows"], snapshot_at,

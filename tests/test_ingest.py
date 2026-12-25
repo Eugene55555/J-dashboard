@@ -88,6 +88,34 @@ class FactTests(Base):
         self.assertEqual(len(facts), 1)
         self.assertEqual(facts[0]["impressions"], 9)
 
+    def test_us_report_keeps_australia_and_splits_coverage(self):
+        import json
+        from ingest.load import import_folder
+        folder = Path(self.tmp.name)
+        (folder / 'account.json').write_text(json.dumps({'profile': {'currencyCode': 'USD'}}))
+        rows = [{'date.value':'2026-12-24','campaign.id':code,'campaign.name':'Test '+code,
+                 'budgetCurrency.value':code,'metric.impressions':10,'metric.totalCost':1}
+                for code in ('USD','AUD')]
+        (folder / 'campaign_window.json').write_text(json.dumps(rows))
+        import_folder(self.conn, folder, 'test')
+        for table in ('fact_campaign_day','coverage','dim_campaign'):
+            self.assertEqual({r[0] for r in self.conn.execute(f'SELECT currency FROM {table}')}, {'USD','AUD'}, table)
+
+    def test_foreign_currency_rows_are_skipped(self):
+        rows = [
+            {"date.value": "2026-12-24", "campaign.id": "1", "campaign.name": "A",
+             "budgetCurrency.value": "USD", "metric.impressions": "10", "metric.clicks": "1",
+             "metric.totalCost": "1"},
+            {"date.value": "2026-12-24", "campaign.id": "2", "campaign.name": "AU",
+             "budgetCurrency.value": "AUD", "metric.impressions": "8", "metric.clicks": "1",
+             "metric.totalCost": "0.02"},
+        ]
+        loaded = load_activity(self.conn, "campaign_day", rows, "test",
+                               "2026-12-25T00:00:00+00:00", currency="USD")
+        self.assertEqual(loaded, 1)
+        facts = self.conn.execute("SELECT campaign_id, impressions FROM fact_campaign_day").fetchall()
+        self.assertEqual([(f["campaign_id"], f["impressions"]) for f in facts], [("1", 10)])
+
 
 class SettingsTests(Base):
     def test_snapshot_creates_then_diffs(self):

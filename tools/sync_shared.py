@@ -63,6 +63,8 @@ SHARED = (
     "tests/finance-audit.test.cjs",
     "tests/test_kdp_audit_import.py",
     "tests/ui.test.cjs",
+    "tests/market-ui.test.cjs",
+    "tests/market-local.test.cjs",
     "tests/ui-changes.test.cjs",
     "tests/ui-changes-dedupe.test.cjs",
     "tests/ui-deltas.test.cjs",

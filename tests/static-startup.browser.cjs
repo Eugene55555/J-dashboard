@@ -7,6 +7,9 @@ const demoSnapshot = require('./fixtures/demo-snapshot.cjs');
 const ready = demoSnapshot().container;
 const origin = 'https://cabinet.test';
 const assets = new Map([
+  ['/static/business.js', ['static/business.js', 'text/javascript']],
+  ['/static/books.js', ['static/books.js', 'text/javascript']],
+  ['/static/business.css', ['static/business.css', 'text/css']],
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/static/app.js', ['static/app.js', 'text/javascript']],
   ['/static/local.js', ['static/local.js', 'text/javascript']],

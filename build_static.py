@@ -154,7 +154,8 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
 
     campaigns = rows(conn, """
         SELECT campaign_id, name, state, targeting_type, budget, budget_type, bid_strategy,
-               adj_top, adj_product_page, adj_rest, start_date, end_date, serving_status, updated_at
+               adj_top, adj_product_page, adj_rest, start_date, end_date, serving_status, updated_at,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM dim_campaign ORDER BY name""")
     adgroups = rows(conn, "SELECT ad_group_id, campaign_id, name, state, default_bid, serving_status FROM dim_adgroup")
     targets = rows(conn, """
@@ -170,24 +171,30 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
 
     facts = {}
     facts["campaign_day"] = [list(r) for r in conn.execute("""
-        SELECT date, campaign_id, impressions, clicks, spend, orders, sales, units
+        SELECT date, campaign_id, impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_campaign_day ORDER BY date, campaign_id""")]
     facts["adgroup_day"] = [list(r) for r in conn.execute("""
-        SELECT date, campaign_id, ad_group_id, impressions, clicks, spend, orders, sales, units
+        SELECT date, campaign_id, ad_group_id, impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_adgroup_day ORDER BY date""")]
     facts["target_day"] = [list(r) for r in conn.execute("""
-        SELECT date, campaign_id, ad_group_id, target_id, impressions, clicks, spend, orders, sales, units
+        SELECT date, campaign_id, ad_group_id, target_id, impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_target_day ORDER BY date""")]
     facts["searchterm_day"] = [list(r) for r in conn.execute("""
         SELECT date, campaign_id, ad_group_id, target_id, search_term, targeting, match_type,
-               impressions, clicks, spend, orders, sales, units
+               impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_searchterm_day ORDER BY date""")]
     facts["placement_day"] = [list(r) for r in conn.execute("""
-        SELECT date, campaign_id, placement, impressions, clicks, spend, orders, sales, units
+        SELECT date, campaign_id, placement, impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_placement_day ORDER BY date""")]
     facts["product_day"] = [list(r) for r in conn.execute("""
         SELECT date, campaign_id, ad_group_id, ad_id, asin, marketplace,
-               impressions, clicks, spend, orders, sales, units
+               impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_product_day ORDER BY date""")]
 
     changes = rows(conn, """
@@ -198,7 +205,9 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
                ch.field, ch.old_value, ch.new_value, ch.delta, ch.source, ch.actor, ch.summary
         FROM changes ch LEFT JOIN dim_campaign c ON c.campaign_id = ch.campaign_id
         ORDER BY ch.change_date DESC, ch.change_ts DESC""")
-    coverage = rows(conn, "SELECT dataset, date, rows, spend, status FROM coverage ORDER BY date DESC")
+    coverage = rows(conn, """SELECT dataset, date, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency,
+                              rows, spend, status
+                       FROM coverage ORDER BY date DESC""")
     fact_currencies = [r[0] for r in conn.execute(
         "SELECT DISTINCT UPPER(currency) FROM fact_campaign_day WHERE currency IS NOT NULL AND TRIM(currency) <> '' ORDER BY 1")]
     runs = rows(conn, """SELECT run_id, started_at, finished_at, status, files, rows, source
@@ -209,7 +218,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "euge
     counts = {
         table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         for table in ("fact_campaign_day", "fact_target_day", "fact_searchterm_day",
-                      "fact_placement_day", "fact_product_day", "changes")
+                      "fact_placement_day", "fact_product_day", "fact_adgroup_day", "changes")
     }
     positives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=0").fetchone()[0]
     negatives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=1").fetchone()[0]

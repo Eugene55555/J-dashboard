@@ -69,23 +69,42 @@ def _ratio(numerator: float, denominator: float) -> float | None:
     return round(numerator / denominator, 6) if denominator else None
 
 
-def _money_ok(conn: sqlite3.Connection, table: str, start: str, end: str,
-              campaigns: list[str] | None) -> bool:
-    """Деньги в окне можно суммировать, только если валюта ровно одна и это USD.
+CAMPAIGN_CURRENCY = "COALESCE(NULLIF(UPPER(TRIM(c.currency)), ''), 'USD')"
 
-    Тот же критерий, что у статики (local.js, fact_currencies): смотрим только
-    непустые значения currency; пустой список или вторая валюта — считать нельзя.
-    Факт-таблицы всех разрезов имеют колонку campaign_id, у таблицы без колонки
-    currency проверять нечего.
-    """
+
+def _market_sql(market: str | None, column: str = "currency") -> str:
+    """Только два фиксированных литерала SQL; пустую валюту факта не считаем USD."""
+    if market is None:
+        return ""
+    literal = {"USD": "'USD'", "AUD": "'AUD'"}[market]
+    return f" AND UPPER(TRIM({column})) = {literal}"
+
+
+def _campaign_market(market: str | None) -> str:
+    return " AND c.campaign_id IS NOT NULL" + _market_sql(market, CAMPAIGN_CURRENCY) if market else ""
+
+
+def _fact_market(market: str | None, prefix: str = "") -> str:
+    """Валюта факта и рынок кампании должны совпасть до агрегации."""
+    if market is None:
+        return ""
+    return (_market_sql(market, prefix + "currency")
+            + f" AND {prefix}campaign_id IN (SELECT c.campaign_id FROM dim_campaign c"
+              f" WHERE 1=1 {_campaign_market(market)})")
+
+
+def _money_ok(conn: sqlite3.Connection, table: str, start: str, end: str,
+              campaigns: list[str] | None, market: str | None = None) -> bool:
+    """Явный рынок уже ограничивает строки до SUM. Без него разрешён только USD."""
+    if market is not None:
+        return True
     columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
     if "currency" not in columns:
         return True
     where, params = _camp_filter(campaigns, "campaign_id")
     found = [r[0] for r in conn.execute(
         f"""SELECT DISTINCT UPPER(TRIM(currency)) FROM {table}
-            WHERE date BETWEEN ? AND ? AND currency IS NOT NULL
-              AND TRIM(COALESCE(currency, '')) <> '' {where}""",
+            WHERE date BETWEEN ? AND ? {where}""",
         [start, end, *params],
     )]
     return found == ["USD"]
@@ -188,8 +207,9 @@ def with_ratios(row: dict[str, Any], money_ok: bool = True) -> dict[str, Any]:
 
 
 def _totals(conn: sqlite3.Connection, table: str, start: str, end: str,
-            campaigns: list[str] | None) -> dict[str, float]:
+            campaigns: list[str] | None, market: str | None = None) -> dict[str, float]:
     where, params = _camp_filter(campaigns)
+    where += _fact_market(market)
     row = conn.execute(
         f"""SELECT COALESCE(SUM(impressions),0) impressions, COALESCE(SUM(clicks),0) clicks,
                    COALESCE(SUM(spend),0) spend, COALESCE(SUM(orders),0) orders,
@@ -201,19 +221,20 @@ def _totals(conn: sqlite3.Connection, table: str, start: str, end: str,
 
 
 def overview(conn: sqlite3.Connection, start: str, end: str,
-             campaigns: list[str] | None, grain: str = "day") -> dict[str, Any]:
-    money_ok = _money_ok(conn, "fact_campaign_day", start, end, campaigns)
-    current = with_ratios(_totals(conn, "fact_campaign_day", start, end, campaigns), money_ok=money_ok)
+             campaigns: list[str] | None, grain: str = "day", market: str | None = None) -> dict[str, Any]:
+    money_ok = _money_ok(conn, "fact_campaign_day", start, end, campaigns, market)
+    current = with_ratios(_totals(conn, "fact_campaign_day", start, end, campaigns, market), money_ok=money_ok)
     length = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
     prev_end = date.fromisoformat(start) - timedelta(days=1)
     prev_start = prev_end - timedelta(days=length - 1)
     previous = with_ratios(
-        _totals(conn, "fact_campaign_day", prev_start.isoformat(), prev_end.isoformat(), campaigns),
+        _totals(conn, "fact_campaign_day", prev_start.isoformat(), prev_end.isoformat(), campaigns, market),
         money_ok=_money_ok(conn, "fact_campaign_day", prev_start.isoformat(),
-                           prev_end.isoformat(), campaigns),
+                           prev_end.isoformat(), campaigns, market),
     )
 
     where, params = _camp_filter(campaigns)
+    where += _fact_market(market)
     if grain == "week":
         bucket = "date(d, 'weekday 0', '-6 days')"
     elif grain == "month":
@@ -241,26 +262,18 @@ def overview(conn: sqlite3.Connection, start: str, end: str,
             FROM dim_campaign c
             LEFT JOIN (SELECT campaign_id, SUM(impressions) impressions, SUM(clicks) clicks,
                               SUM(spend) spend, SUM(orders) orders, SUM(sales) sales, SUM(units) units
-                       FROM fact_campaign_day WHERE date BETWEEN ? AND ? GROUP BY campaign_id) f
+                       FROM fact_campaign_day WHERE date BETWEEN ? AND ? {_fact_market(market)} GROUP BY campaign_id) f
                    ON f.campaign_id = c.campaign_id
-            WHERE 1=1 {where.replace('campaign_id','c.campaign_id')}
+            WHERE 1=1 {_campaign_market(market)} {where.replace('campaign_id','c.campaign_id')}
             ORDER BY spend DESC""",
         [start, end, *params],
     ).fetchall()
     top_rows = [with_ratios(dict(r), money_ok=money_ok) for r in top]
 
     coverage = conn.execute(
-        "SELECT MIN(date), MAX(date), COUNT(DISTINCT date) FROM fact_campaign_day"
+        f"SELECT MIN(date), MAX(date), COUNT(DISTINCT date) FROM fact_campaign_day WHERE 1=1 {_fact_market(market)}"
     ).fetchone()
-    # Покрытие выбранного периода: день либо загружен, либо нет. Считаем по всему
-    # кабинету — фильтр кампаний не должен превращать загруженный день в пропуск.
-    present = [r[0] for r in conn.execute(
-        "SELECT DISTINCT date FROM fact_campaign_day WHERE date BETWEEN ? AND ?", (start, end))]
-    # То же для окна сравнения: если в нём есть дни без данных, дельта считается
-    # по неполному периоду, и об этом нужно сказать, а не молчать.
-    prev_present = [r[0] for r in conn.execute(
-        "SELECT DISTINCT date FROM fact_campaign_day WHERE date BETWEEN ? AND ?",
-        (prev_start.isoformat(), prev_end.isoformat()))]
+    windows = gaps(conn, start, end, market)
 
     return {
         "period": {"start": start, "end": end, "days": length,
@@ -270,16 +283,13 @@ def overview(conn: sqlite3.Connection, start: str, end: str,
         "series": series,
         "campaigns": top_rows,
         "data_range": {"min": coverage[0], "max": coverage[1], "days": coverage[2]},
-        "coverage": {"days": len(present), "missing": missing_ranges(start, end, present)},
-        "previous_coverage": {
-            "days": len(prev_present),
-            "missing": missing_ranges(prev_start.isoformat(), prev_end.isoformat(), prev_present),
-        },
+        "coverage": {key: windows[key] for key in ("days", "missing")},
+        "previous_coverage": {key: windows["previous"][key] for key in ("days", "missing")},
     }
 
 
 def campaigns(conn: sqlite3.Connection, start: str, end: str,
-              campaigns_filter: list[str] | None) -> list[dict[str, Any]]:
+              campaigns_filter: list[str] | None, market: str | None = None) -> list[dict[str, Any]]:
     where, params = _camp_filter(campaigns_filter, "c.campaign_id")
     rows = conn.execute(
         f"""SELECT c.campaign_id, c.name, c.state, c.targeting_type, c.budget, c.budget_type,
@@ -291,32 +301,32 @@ def campaigns(conn: sqlite3.Connection, start: str, end: str,
             FROM dim_campaign c
             LEFT JOIN (SELECT campaign_id, SUM(impressions) impressions, SUM(clicks) clicks,
                               SUM(spend) spend, SUM(orders) orders, SUM(sales) sales, SUM(units) units
-                       FROM fact_campaign_day WHERE date BETWEEN ? AND ?
+                       FROM fact_campaign_day WHERE date BETWEEN ? AND ? {_fact_market(market)}
                        GROUP BY campaign_id) f ON f.campaign_id=c.campaign_id
-            WHERE 1=1 {where}
+            WHERE 1=1 {_campaign_market(market)} {where}
             ORDER BY COALESCE(f.spend,0) DESC, c.name""",
         [start, end, *params],
     ).fetchall()
-    money_ok = _money_ok(conn, "fact_campaign_day", start, end, campaigns_filter)
+    money_ok = _money_ok(conn, "fact_campaign_day", start, end, campaigns_filter, market)
     result = [with_ratios(dict(r), money_ok=money_ok) for r in rows]
     prev_start, prev_end = previous_window(start, end)
     prev_where, prev_params = _camp_filter(campaigns_filter)
     prev_rows = conn.execute(
         f"""SELECT campaign_id, {AGG_SELECT} FROM fact_campaign_day
-            WHERE date BETWEEN ? AND ? {prev_where}
+            WHERE date BETWEEN ? AND ? {_fact_market(market)} {prev_where}
             GROUP BY campaign_id""",
         [prev_start, prev_end, *prev_params],
     ).fetchall()
     # Пустое прошлое окно — это «сравнивать не с чем», а не «другая валюта»:
     # денежные дельты тогда просто равны нулю от нуля, а флаг prev_has_data снят.
-    prev_money_ok = (_money_ok(conn, "fact_campaign_day", prev_start, prev_end, campaigns_filter)
+    prev_money_ok = (_money_ok(conn, "fact_campaign_day", prev_start, prev_end, campaigns_filter, market)
                      if prev_rows else True)
     return attach_previous(result, [dict(r) for r in prev_rows],
                            lambda row: row["campaign_id"], money_ok and prev_money_ok)
 
 
 def adgroups(conn: sqlite3.Connection, start: str, end: str,
-             campaigns_filter: list[str] | None) -> list[dict[str, Any]]:
+             campaigns_filter: list[str] | None, market: str | None = None) -> list[dict[str, Any]]:
     """Группы объявлений за период: настройки группы, её кампания и метрики.
 
     Отдельный разрез нужен для вопроса «внутри кампании виновата группа или
@@ -337,20 +347,20 @@ def adgroups(conn: sqlite3.Connection, start: str, end: str,
             LEFT JOIN (SELECT campaign_id, ad_group_id, SUM(impressions) impressions,
                               SUM(clicks) clicks, SUM(spend) spend, SUM(orders) orders,
                               SUM(sales) sales, SUM(units) units
-                       FROM fact_adgroup_day WHERE date BETWEEN ? AND ?
+                       FROM fact_adgroup_day WHERE date BETWEEN ? AND ? {_fact_market(market)}
                        GROUP BY campaign_id, ad_group_id) f
                    ON f.campaign_id = g.campaign_id AND f.ad_group_id = g.ad_group_id
-            WHERE 1=1 {where}
+            WHERE 1=1 {_campaign_market(market)} {where}
             ORDER BY COALESCE(f.spend,0) DESC, g.name""",
         [start, end, *params],
     ).fetchall()
-    money_ok = _money_ok(conn, "fact_adgroup_day", start, end, campaigns_filter)
+    money_ok = _money_ok(conn, "fact_adgroup_day", start, end, campaigns_filter, market)
     return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
 
 
 def targets(conn: sqlite3.Connection, start: str, end: str,
             campaigns_filter: list[str] | None, kind: str = "positive",
-            search: str | None = None, only_idle: bool = False) -> list[dict[str, Any]]:
+            search: str | None = None, only_idle: bool = False, market: str | None = None) -> list[dict[str, Any]]:
     """Объекты таргетинга за период: метрики, ставка, дата добавления, последнее событие.
 
     Лимита на количество строк нет: таблица показывает все объекты, а страницы
@@ -384,7 +394,7 @@ def targets(conn: sqlite3.Connection, start: str, end: str,
             LEFT JOIN (SELECT campaign_id, ad_group_id, target_id,
                               SUM(impressions) impressions, SUM(clicks) clicks, SUM(spend) spend,
                               SUM(orders) orders, SUM(sales) sales, SUM(units) units
-                       FROM fact_target_day WHERE date BETWEEN ? AND ?
+                       FROM fact_target_day WHERE date BETWEEN ? AND ? {_fact_market(market)}
                        GROUP BY campaign_id, ad_group_id, target_id) f
                    ON f.campaign_id=t.campaign_id AND f.ad_group_id=t.ad_group_id AND f.target_id=t.target_id
             LEFT JOIN (SELECT entity_id, field, old_value, new_value, change_date, change_ts,
@@ -393,12 +403,12 @@ def targets(conn: sqlite3.Connection, start: str, end: str,
                                                  ORDER BY change_date DESC, change_ts DESC) rn
                        FROM changes WHERE entity_type IN {TARGET_TYPES}) ch
                    ON ch.entity_id=t.target_id AND ch.rn=1
-            WHERE 1=1 {where}
+            WHERE 1=1 {_campaign_market(market)} {where}
             ORDER BY t.is_negative, COALESCE(f.spend,0) DESC, t.targeting
             """,
         [start, end, *params],
     ).fetchall()
-    money_ok = _money_ok(conn, "fact_target_day", start, end, campaigns_filter)
+    money_ok = _money_ok(conn, "fact_target_day", start, end, campaigns_filter, market)
     result = [with_ratios(dict(r), money_ok=money_ok) for r in rows]
     for row in result:
         row["targeting_raw"] = row["targeting"]
@@ -418,13 +428,13 @@ def targets(conn: sqlite3.Connection, start: str, end: str,
     prev_where, prev_params = _camp_filter(campaigns_filter)
     prev_rows = conn.execute(
         f"""SELECT campaign_id, ad_group_id, target_id, {AGG_SELECT} FROM fact_target_day
-            WHERE date BETWEEN ? AND ? {prev_where}
+            WHERE date BETWEEN ? AND ? {_fact_market(market)} {prev_where}
             GROUP BY campaign_id, ad_group_id, target_id""",
         [prev_start, prev_end, *prev_params],
     ).fetchall()
     # Пустое прошлое окно — это «сравнивать не с чем», а не «другая валюта»:
     # денежные дельты тогда просто равны нулю от нуля, а флаг prev_has_data снят.
-    prev_money_ok = (_money_ok(conn, "fact_target_day", prev_start, prev_end, campaigns_filter)
+    prev_money_ok = (_money_ok(conn, "fact_target_day", prev_start, prev_end, campaigns_filter, market)
                      if prev_rows else True)
     return attach_previous(result, [dict(r) for r in prev_rows],
                            lambda row: (row["campaign_id"], row["ad_group_id"], row["target_id"]),
@@ -433,7 +443,7 @@ def targets(conn: sqlite3.Connection, start: str, end: str,
 
 def search_terms(conn: sqlite3.Connection, start: str, end: str,
                  campaigns_filter: list[str] | None, search: str | None = None,
-                 only_orders: bool = False, limit: int = 500) -> list[dict[str, Any]]:
+                 only_orders: bool = False, limit: int = 500, market: str | None = None) -> list[dict[str, Any]]:
     where, params = _camp_filter(campaigns_filter)
     if search:
         where += " AND search_term LIKE ?"
@@ -446,42 +456,42 @@ def search_terms(conn: sqlite3.Connection, start: str, end: str,
                    SUM(s.orders) orders, SUM(s.sales) sales, SUM(s.units) units
             FROM fact_searchterm_day s
             LEFT JOIN dim_campaign c ON c.campaign_id = s.campaign_id
-            WHERE s.date BETWEEN ? AND ? {where.replace('campaign_id', 's.campaign_id')}
+            WHERE s.date BETWEEN ? AND ? {_fact_market(market, "s.")} {where.replace('campaign_id', 's.campaign_id')}
             GROUP BY s.search_term, s.campaign_id, c.name {having}
             ORDER BY spend DESC LIMIT {int(limit)}""",
         [start, end, *params],
     ).fetchall()
-    money_ok = _money_ok(conn, "fact_searchterm_day", start, end, campaigns_filter)
+    money_ok = _money_ok(conn, "fact_searchterm_day", start, end, campaigns_filter, market)
     result = [with_ratios(dict(r), money_ok=money_ok) for r in rows]
     prev_start, prev_end = previous_window(start, end)
     prev_where, prev_params = _camp_filter(campaigns_filter, "s.campaign_id")
     prev_rows = conn.execute(
         f"""SELECT s.search_term, s.campaign_id, {AGG_SELECT} FROM fact_searchterm_day s
-            WHERE s.date BETWEEN ? AND ? {prev_where}
+            WHERE s.date BETWEEN ? AND ? {_fact_market(market)} {prev_where}
             GROUP BY s.search_term, s.campaign_id""",
         [prev_start, prev_end, *prev_params],
     ).fetchall()
     # Пустое прошлое окно — это «сравнивать не с чем», а не «другая валюта»:
     # денежные дельты тогда просто равны нулю от нуля, а флаг prev_has_data снят.
-    prev_money_ok = (_money_ok(conn, "fact_searchterm_day", prev_start, prev_end, campaigns_filter)
+    prev_money_ok = (_money_ok(conn, "fact_searchterm_day", prev_start, prev_end, campaigns_filter, market)
                      if prev_rows else True)
     return attach_previous(result, [dict(r) for r in prev_rows],
                            lambda row: (row["search_term"], row["campaign_id"]),
                            money_ok and prev_money_ok)
 
 
-def gaps(conn: sqlite3.Connection, start: str, end: str) -> dict[str, Any]:
+def gaps(conn: sqlite3.Connection, start: str, end: str, market: str | None = None) -> dict[str, Any]:
     """Пропущенные дни внутри выбранного периода и внутри окна сравнения.
 
     Источник тот же, что у «Обзора»: дни из fact_campaign_day, посчитанные по
-    всему кабинету. Фильтр кампаний не должен превращать загруженный день
+    всему выбранному рынку. Фильтр кампаний не должен превращать загруженный день
     в пропуск — иначе раздел соврёт о полноте данных.
     """
     present = [r[0] for r in conn.execute(
-        "SELECT DISTINCT date FROM fact_campaign_day WHERE date BETWEEN ? AND ?", (start, end))]
+        f"SELECT DISTINCT date FROM fact_campaign_day WHERE date BETWEEN ? AND ? {_fact_market(market)}", (start, end))]
     prev_start, prev_end = previous_window(start, end)
     prev_present = [r[0] for r in conn.execute(
-        "SELECT DISTINCT date FROM fact_campaign_day WHERE date BETWEEN ? AND ?",
+        f"SELECT DISTINCT date FROM fact_campaign_day WHERE date BETWEEN ? AND ? {_fact_market(market)}",
         (prev_start, prev_end))]
     return {
         "start": start,
@@ -499,14 +509,14 @@ def gaps(conn: sqlite3.Connection, start: str, end: str) -> dict[str, Any]:
 
 
 def placements(conn: sqlite3.Connection, start: str, end: str,
-               campaigns_filter: list[str] | None) -> list[dict[str, Any]]:
+               campaigns_filter: list[str] | None, market: str | None = None) -> list[dict[str, Any]]:
     where, params = _camp_filter(campaigns_filter, "p.campaign_id")
     rows = conn.execute(
         f"""SELECT p.placement, p.campaign_id, COALESCE(c.name, '') campaign_name,
                    SUM(p.impressions) impressions, SUM(p.clicks) clicks, SUM(p.spend) spend,
                    SUM(p.orders) orders, SUM(p.sales) sales, SUM(p.units) units
             FROM fact_placement_day p LEFT JOIN dim_campaign c ON c.campaign_id=p.campaign_id
-            WHERE p.date BETWEEN ? AND ? {where}
+            WHERE p.date BETWEEN ? AND ? {_fact_market(market, "p.")} {where}
             GROUP BY p.placement, p.campaign_id ORDER BY spend DESC""",
         [start, end, *params],
     ).fetchall()
@@ -530,7 +540,7 @@ def placements(conn: sqlite3.Connection, start: str, end: str,
         for metric in METRICS:
             slot[metric] = (slot.get(metric) or 0) + (row.get(metric) or 0)
     output = []
-    money_ok = _money_ok(conn, "fact_placement_day", start, end, campaigns_filter)
+    money_ok = _money_ok(conn, "fact_placement_day", start, end, campaigns_filter, market)
     for slot in merged.values():
         slot["placement_raws"] = ", ".join(sorted(slot["placement_raws"]))
         output.append(with_ratios(slot, money_ok=money_ok))
@@ -539,7 +549,7 @@ def placements(conn: sqlite3.Connection, start: str, end: str,
 
 
 def products(conn: sqlite3.Connection, start: str, end: str,
-             campaigns_filter: list[str] | None) -> list[dict[str, Any]]:
+             campaigns_filter: list[str] | None, market: str | None = None) -> list[dict[str, Any]]:
     where, params = _camp_filter(campaigns_filter)
     rows = conn.execute(
         f"""SELECT f.asin, f.marketplace, f.campaign_id, COALESCE(c.name, '') campaign_name,
@@ -549,12 +559,12 @@ def products(conn: sqlite3.Connection, start: str, end: str,
                    SUM(f.impressions) impressions, SUM(f.clicks) clicks,
                    SUM(f.spend) spend, SUM(f.orders) orders, SUM(f.sales) sales, SUM(f.units) units
             FROM fact_product_day f LEFT JOIN dim_campaign c ON c.campaign_id = f.campaign_id
-            WHERE f.date BETWEEN ? AND ? {where.replace('campaign_id', 'f.campaign_id')}
+            WHERE f.date BETWEEN ? AND ? {_fact_market(market, "f.")} {where.replace('campaign_id', 'f.campaign_id')}
             GROUP BY f.asin, f.marketplace, f.campaign_id, c.name, product_name
             ORDER BY spend DESC""",
         [start, end, *params],
     ).fetchall()
-    money_ok = _money_ok(conn, "fact_product_day", start, end, campaigns_filter)
+    money_ok = _money_ok(conn, "fact_product_day", start, end, campaigns_filter, market)
     return [with_ratios(dict(r), money_ok=money_ok) for r in rows]
 
 
@@ -634,7 +644,7 @@ def collapse_same_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def changes(conn: sqlite3.Connection, start: str | None = None, end: str | None = None,
             campaigns_filter: list[str] | None = None, search: str | None = None,
             entity_type: str | list[str] | None = None, field: str | None = None,
-            field_group: str | None = None) -> list[dict[str, Any]]:
+            field_group: str | None = None, market: str | None = None) -> list[dict[str, Any]]:
     # Older Amazon history rows can contain the campaign ID as the object's label.
     # Never use the parent campaign's name as the name of a missing child.
     where, params = _camp_filter(campaigns_filter, 'v.campaign_id')
@@ -678,7 +688,7 @@ def changes(conn: sqlite3.Connection, start: str | None = None, end: str | None 
                         CASE WHEN v.entity_type='CAMPAIGN' THEN NULLIF(c.name,'') END,
                         v.object_name, v.entity_id) entity_label
         FROM v LEFT JOIN dim_campaign c ON c.campaign_id=v.campaign_id
-        WHERE 1=1 {where}
+        WHERE 1=1 {_campaign_market(market)} {where}
         ORDER BY v.change_date DESC, julianday(v.change_ts) DESC, v.change_id DESC""", params)
     result = []
     for row in rows:
@@ -694,46 +704,52 @@ def changes(conn: sqlite3.Connection, start: str | None = None, end: str | None 
     return collapse_same_events(result)
 
 
-def meta(conn: sqlite3.Connection) -> dict[str, Any]:
+def meta(conn: sqlite3.Connection, market: str | None = None) -> dict[str, Any]:
+    facts = _fact_market(market)
+    scope = _campaign_market(market)
     campaigns_list = conn.execute(
-        "SELECT campaign_id, name, state, budget, "
-        "COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency "
-        "FROM dim_campaign ORDER BY name"
+        f"SELECT campaign_id, name, state, budget, {CAMPAIGN_CURRENCY} AS currency "
+        f"FROM dim_campaign c WHERE 1=1 {scope} ORDER BY name"
     ).fetchall()
-    span = conn.execute("SELECT MIN(date), MAX(date) FROM fact_campaign_day").fetchone()
-    coverage_days = conn.execute(
-        "SELECT COUNT(DISTINCT date) FROM fact_campaign_day"
-    ).fetchone()[0]
+    span = conn.execute(
+        f"SELECT MIN(date), MAX(date), COUNT(DISTINCT date) FROM fact_campaign_day WHERE 1=1 {facts}"
+    ).fetchone()
     last_run = conn.execute(
         "SELECT * FROM sync_runs ORDER BY started_at DESC LIMIT 1"
     ).fetchone()
     counts = {
-        table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        table: conn.execute(f"SELECT COUNT(*) FROM {table} WHERE 1=1 {facts}").fetchone()[0]
         for table in ("fact_campaign_day", "fact_target_day", "fact_searchterm_day",
-                      "fact_placement_day", "fact_product_day", "changes")
+                      "fact_placement_day", "fact_product_day")
     }
-    changes_span = conn.execute("SELECT MIN(change_date) FROM changes").fetchone()
+    changes_span = conn.execute(
+        f"""SELECT MIN(change_date), COUNT(*) FROM changes ch LEFT JOIN dim_campaign c
+            ON c.campaign_id = COALESCE(NULLIF(ch.campaign_id,''),
+                CASE WHEN ch.entity_type='CAMPAIGN' THEN ch.entity_id END)
+            WHERE 1=1 {scope}"""
+    ).fetchone()
+    counts["changes"] = changes_span[1]
+    targets_count = conn.execute(
+        f"""SELECT COUNT(*) FILTER (WHERE is_negative=0), COUNT(*) FILTER (WHERE is_negative=1)
+            FROM dim_target t LEFT JOIN dim_campaign c ON c.campaign_id=t.campaign_id WHERE 1=1 {scope}"""
+    ).fetchone()
     return {
         "campaigns": [dict(r) for r in campaigns_list],
         "changes_min": changes_span[0],
         "date_min": span[0],
         "date_max": span[1],
-        "coverage_days": coverage_days,
+        "coverage_days": span[2],
         "last_run": dict(last_run) if last_run else None,
         "counts": counts,
-        "targets": conn.execute(
-            "SELECT COUNT(*) FROM dim_target WHERE is_negative=0"
-        ).fetchone()[0],
-        "negatives": conn.execute(
-            "SELECT COUNT(*) FROM dim_target WHERE is_negative=1"
-        ).fetchone()[0],
+        "targets": targets_count[0],
+        "negatives": targets_count[1],
     }
 
 
-def coverage(conn: sqlite3.Connection) -> dict[str, Any]:
+def coverage(conn: sqlite3.Connection, market: str | None = None) -> dict[str, Any]:
     rows = conn.execute(
         "SELECT dataset, date, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency, "
-        "rows, spend, status FROM coverage ORDER BY date DESC, dataset"
+        f"rows, spend, status FROM coverage WHERE 1=1 {_market_sql(market)} ORDER BY date DESC, dataset"
     ).fetchall()
     runs = conn.execute(
         "SELECT * FROM sync_runs ORDER BY started_at DESC LIMIT 20"

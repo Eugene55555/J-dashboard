@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -187,10 +188,13 @@ def api_accounts():
     }
 
 
+Market = Literal["USD", "AUD"]
+
+
 @app.get("/api/meta")
-def api_meta(acc: Account = Depends(current_account), conn=Depends(db)):
+def api_meta(acc: Account = Depends(current_account), conn=Depends(db), market: Market | None = None):
     from ingest.daily_history import through
-    data = queries.meta(conn)
+    data = queries.meta(conn, market=market)
     data["history_through"] = through(conn, acc)
     data["account"] = {
         "id": acc.id,
@@ -240,32 +244,32 @@ def _scope(conn, status: str | None, campaigns: list[str] | None) -> list[str] |
 def api_overview(start: str | None = None, end: str | None = None,
                  campaigns: str | None = None, grain: str = "day",
                  status: str | None = None,
-                 conn=Depends(db), _=Depends(require_auth)):
+                 conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     s, e = _window(start, end)
-    return queries.overview(conn, s, e, _scope(conn, status, _campaigns(campaigns)), grain)
+    return queries.overview(conn, s, e, _scope(conn, status, _campaigns(campaigns)), grain, market=market)
 
 
 @app.get("/api/campaigns")
 def api_campaigns(start: str | None = None, end: str | None = None,
                   campaigns: str | None = None, status: str | None = None,
-                  conn=Depends(db), _=Depends(require_auth)):
+                  conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     s, e = _window(start, end)
-    return queries.campaigns(conn, s, e, _scope(conn, status, _campaigns(campaigns)))
+    return queries.campaigns(conn, s, e, _scope(conn, status, _campaigns(campaigns)), market=market)
 
 
 @app.get("/api/gaps")
 def api_gaps(start: str | None = None, end: str | None = None,
-             conn=Depends(db), _=Depends(require_auth)):
+             conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     s, e = _window(start, end)
-    return queries.gaps(conn, s, e)
+    return queries.gaps(conn, s, e, market=market)
 
 
 @app.get("/api/adgroups")
 def api_adgroups(start: str | None = None, end: str | None = None,
                  campaigns: str | None = None, status: str | None = None,
-                 conn=Depends(db), _=Depends(require_auth)):
+                 conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     s, e = _window(start, end)
-    return queries.adgroups(conn, s, e, _scope(conn, status, _campaigns(campaigns)))
+    return queries.adgroups(conn, s, e, _scope(conn, status, _campaigns(campaigns)), market=market)
 
 
 @app.get("/api/targets")
@@ -273,35 +277,35 @@ def api_targets(start: str | None = None, end: str | None = None,
                 campaigns: str | None = None, kind: str = "positive",
                 q: str | None = None, status: str | None = None,
                 idle: bool = False,
-                conn=Depends(db), _=Depends(require_auth)):
+                conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     s, e = _window(start, end, 30)
     return queries.targets(conn, s, e, _scope(conn, status, _campaigns(campaigns)), kind, q,
-                           only_idle=idle)
+                           only_idle=idle, market=market)
 
 
 @app.get("/api/terms")
 def api_terms(start: str | None = None, end: str | None = None,
               campaigns: str | None = None, q: str | None = None,
               orders_only: bool = False, status: str | None = None,
-              conn=Depends(db), _=Depends(require_auth)):
+              conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     s, e = _window(start, end, 30)
-    return queries.search_terms(conn, s, e, _scope(conn, status, _campaigns(campaigns)), q, orders_only)
+    return queries.search_terms(conn, s, e, _scope(conn, status, _campaigns(campaigns)), q, orders_only, market=market)
 
 
 @app.get("/api/placements")
 def api_placements(start: str | None = None, end: str | None = None,
                    campaigns: str | None = None, status: str | None = None,
-                   conn=Depends(db), _=Depends(require_auth)):
+                   conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     s, e = _window(start, end, 30)
-    return queries.placements(conn, s, e, _scope(conn, status, _campaigns(campaigns)))
+    return queries.placements(conn, s, e, _scope(conn, status, _campaigns(campaigns)), market=market)
 
 
 @app.get("/api/products")
 def api_products(start: str | None = None, end: str | None = None,
                  campaigns: str | None = None, status: str | None = None,
-                 conn=Depends(db), _=Depends(require_auth)):
+                 conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     s, e = _window(start, end, 30)
-    return queries.products(conn, s, e, _scope(conn, status, _campaigns(campaigns)))
+    return queries.products(conn, s, e, _scope(conn, status, _campaigns(campaigns)), market=market)
 
 
 @app.get("/api/changes")
@@ -309,20 +313,20 @@ def api_changes(start: str | None = None, end: str | None = None,
                 campaigns: str | None = None, q: str | None = None,
                 status: str | None = None, group: str | None = None,
                 group_by: str | None = None, entity: str | None = None,
-                conn=Depends(db), _=Depends(require_auth)):
+                conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
     today = date.today()
     s = start or (today - timedelta(days=90)).isoformat()
     e = end or today.isoformat()
     try:
         return queries.changes(conn, s, e, _scope(conn, status, _campaigns(campaigns)), q,
-                               entity_type=_campaigns(entity), field_group=group or group_by)
+                               entity_type=_campaigns(entity), field_group=group or group_by, market=market)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
 
 
 @app.get("/api/coverage")
-def api_coverage(conn=Depends(db), _=Depends(require_auth)):
-    return queries.coverage(conn)
+def api_coverage(conn=Depends(db), _=Depends(require_auth), market: Market | None = None):
+    return queries.coverage(conn, market=market)
 
 
 # --- Интерфейс -------------------------------------------------------------

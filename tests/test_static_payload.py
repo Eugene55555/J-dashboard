@@ -43,6 +43,9 @@ class BuildPayloadTest(unittest.TestCase):
                                                      campaign_id,field,old_value,new_value,source)
                           VALUES ('x','2026-11-21','2026-11-21T08:00:00+00:00','EXACT_TS','KEYWORD','k1','c1',
                                   'STATUS','ENABLED','PAUSED','AMAZON_HISTORY')""")
+            db.execute("UPDATE dim_campaign SET currency='AUD'")
+            db.execute("UPDATE fact_campaign_day SET currency='AUD'")
+            db.execute("UPDATE fact_target_day SET currency='AUD'")
             db.commit()
 
             account = Account(id='probe', label='Probe', db_path=root / 'account.db')
@@ -53,6 +56,9 @@ class BuildPayloadTest(unittest.TestCase):
                 result = build_static.build('probe', out)
 
             data = json.loads((out / 'data.json').read_text(encoding='utf-8'))
+            self.assertEqual(data['campaigns'][0]['currency'], 'AUD')
+            self.assertEqual(data['facts']['target_day'][0][-1], 'AUD')
+            self.assertEqual(data['meta']['fact_currencies'], ['AUD'])
             self.assertEqual(result['changes'], 1)
             self.assertEqual(data['targets'][0]['created_at'], '2026-10-01T09:00:00Z')
             self.assertEqual(data['targets'][0]['kind'], 'KEYWORD')

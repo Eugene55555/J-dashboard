@@ -8,6 +8,7 @@ const campaigns = Array.from({length: 60}, (_, i) => ({
   campaign_id: `demo-${i + 1}`, name: i === 0 ? 'Лето <A&B>' : `Демо ${i + 1}`,
   state: 'ENABLED', budget: 1,
 }));
+const site = readFileSync(require.resolve('../app/static/index.html'),'utf8').match(/class="brand-mark">([DJ])</)[1];
 const origin = 'http://dashboard.test';
 let browser;
 before(async () => { browser = await chromium.launch(); });
@@ -17,6 +18,7 @@ after(async () => { await browser?.close(); });
 async function fixture(t, viewport = {width:1280, height:800}, seed = {}) {
   const page = await browser.newPage({viewport});
   t.after(() => page.close());
+  page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   t.after(() => assert.deepEqual(errors, []));
@@ -28,6 +30,8 @@ async function fixture(t, viewport = {width:1280, height:800}, seed = {}) {
       return route.fulfill({body: readFileSync(require.resolve('../app/static/' + file)),
         contentType: {'index.html':'text/html; charset=utf-8', 'app.js':'text/javascript', 'style.css':'text/css'}[file]});
     }
+    if (url.origin === origin && url.pathname === '/static/favicon.svg') return route.fulfill({status:204});
+    if (url.origin === origin && url.pathname === '/api/gaps') return route.fulfill({json:{missing:[]}});
     if (url.origin === origin && url.pathname === '/api/meta') {
       return route.fulfill({json: {account: {id:'demo', name:'Demo'}, campaigns, counts:{changes:0}}});
     }
@@ -41,16 +45,16 @@ async function fixture(t, viewport = {width:1280, height:800}, seed = {}) {
   await page.addInitScript((seedData) => {
     // Ключ без метки сайта — состояние прежней версии, оно не должно читаться.
     if (seedData.legacy) localStorage.setItem('jd_state', JSON.stringify(seedData.legacy));
-    if (!localStorage.getItem('jd_state:J')) {
-      localStorage.setItem('jd_state:J', JSON.stringify(seedData.own ?? {view:'campaigns', filtersOpen:true}));
+    if (!localStorage.getItem('jd_state:' + seedData.site)) {
+      localStorage.setItem('jd_state:' + seedData.site, JSON.stringify(seedData.own ?? {view:'campaigns', filtersOpen:true}));
     }
-  }, seed);
+  }, {...seed,site});
   await page.goto(origin);
   await page.locator('#cmp-search').waitFor();
   return page;
 }
 // Общий код живёт на одном origin с кабинетом Димона, поэтому ключ помечен сайтом (brand-mark).
-const prefs = page => page.evaluate(() => JSON.parse(localStorage.getItem('jd_state:J')));
+const prefs = page => page.evaluate(key => JSON.parse(localStorage.getItem(key)), 'jd_state:' + site);
 
 // Кабинеты Жени и Димона живут на одном origin, поэтому состояние одного
 // кабинета раньше применялось в другом: чужой id кампании не совпадал ни с чем
@@ -106,7 +110,7 @@ for (const viewport of [{width:1280,height:800}, {width:360,height:640}]) {
     }), 'Apply is reachable while the full 60-row list is displayed');
     await apply.click();
     await page.waitForFunction(() => document.querySelectorAll('#view tbody tr').length === 2);
-    const names = await page.locator('#view tbody .nm').allTextContents();
+    const names = await page.locator('#view tbody .drill-campaign').allTextContents();
     assert.deepEqual(new Set(names), new Set(['Лето <A&B>', 'Демо 60']));
     assert.match(await trigger.innerText(), /2 из 60.*Лето <A&B>/);
     assert.deepEqual((await prefs(page)).selected, ['demo-1','demo-60']);
@@ -141,7 +145,7 @@ for (const dismissal of ['Escape', 'outside click']) {
     assert.equal(await page.locator(':focus').getAttribute('id'), dismissal === 'Escape' ? 'picker-btn' : 'date-start');
     assert.deepEqual(await prefs(page), committed);
     assert.equal(await page.locator('#picker-label').textContent(), 'Лето <A&B>');
-    assert.deepEqual(await page.locator('#view tbody .nm').allTextContents(), ['Лето <A&B>']);
+    assert.deepEqual(await page.locator('#view tbody .drill-campaign').allTextContents(), ['Лето <A&B>']);
     await trigger.click();
     assert.equal(await search.inputValue(), '');
     assert.equal(await first.isChecked(), true);
@@ -179,7 +183,7 @@ test('no search matches in a populated picker preserves the draft', async t => {
 test('found campaigns stay in the draft until Apply; Reset restores all campaigns', async t => {
   const page = await fixture(t);
   const trigger = page.locator('#picker-btn');
-  const rows = page.locator('#view tbody .nm');
+  const rows = page.locator('#view tbody .drill-campaign');
   const originalNames = await rows.allTextContents();
   const originalPrefs = await prefs(page);
   await trigger.click();
@@ -195,7 +199,7 @@ test('found campaigns stay in the draft until Apply; Reset restores all campaign
   assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
   await trigger.click();
   await page.locator('#picker-clear').click();
-  await page.waitForFunction(n => document.querySelectorAll('#view tbody .nm').length === n, originalNames.length);
+  await page.waitForFunction(n => document.querySelectorAll('#view tbody .drill-campaign').length === n, originalNames.length);
   assert.deepEqual(await rows.allTextContents(), originalNames);
   assert.equal((await prefs(page)).all, true);
   assert.deepEqual((await prefs(page)).selected, []);

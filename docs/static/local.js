@@ -1,7 +1,7 @@
 /* Статический режим: те же ответы, что у API, но посчитанные в браузере. */
 'use strict';
 
-window.LocalAPI = (() => {
+window.LocalAPI = ((createViews) => {
   let DATA = null;
   // В sessionStorage лежит производный ключ (base64), а не пароль: пароль владельца
   // может совпадать с другими его аккаунтами, а ключ живёт только эту вкладку.
@@ -213,6 +213,83 @@ window.LocalAPI = (() => {
     return map;
   }
 
+  // В старых снимках валюты в фактах нет. Последнее число там — units.
+  const currencyColumn = {campaign_day:8, adgroup_day:9, target_day:10,
+    searchterm_day:13, placement_day:9, product_day:12};
+  const currencyOf = row => String(row.currency || 'USD').toUpperCase();
+  const views = new Map();
+
+  function marketData(market) {
+    const matches = row => currencyOf(row) === market;
+    const campaigns = (DATA.campaigns || []).filter(matches);
+    const ids = new Set(campaigns.map(c => c.campaign_id));
+    const belongs = row => ids.has(row.campaign_id) && (!row.currency || matches(row));
+    const facts = {};
+    for (const [name, col] of Object.entries(currencyColumn)) {
+      facts[name] = (DATA.facts[name] || []).filter(r => ids.has(r[1]) &&
+        (r.length <= col || String(r[col]).toUpperCase() === market));
+    }
+    const changes = (DATA.changes || []).filter(belongs);
+    const targets = (DATA.targets || []).filter(belongs);
+    const adgroups = (DATA.adgroups || []).filter(belongs);
+    const dates = [...new Set(facts.campaign_day.map(r => r[0]))].sort();
+    const counts = {changes:changes.length};
+    for (const [name, rows] of Object.entries(facts)) counts['fact_' + name] = rows.length;
+    const meta = {...DATA.meta, counts, coverage_days:dates.length,
+      date_min:dates[0] || DATA.meta.date_min, date_max:dates.at(-1) || DATA.meta.date_max,
+      changes_min:changes.map(c => c.change_date).sort()[0] || null,
+      markets:(DATA.meta.markets || []).filter(matches),
+      targets:targets.filter(t => !t.is_negative).length,
+      negatives:targets.filter(t => t.is_negative).length};
+    // Не подменяем meta.fact_currencies у старых снимков: это проверка валюты KDP.
+    if (facts.campaign_day.length && facts.campaign_day.every(r => r.length > 8)) {
+      meta.fact_currencies = [market];
+    }
+    return {...DATA, meta, campaigns, facts, changes, targets, adgroups,
+      index:{campaign:byKey(facts.campaign_day,1), target:byKey(facts.target_day,1)},
+      coverage:(DATA.coverage || []).filter(matches),
+      market_facts:(DATA.market_facts || []).filter(r => ids.has(r[1]) && r[8] === market),
+      kdp:market === 'USD' ? DATA.kdp : null, orders:market === 'USD' ? DATA.orders : null};
+  }
+
+  // Каждый рынок получает собственные индексы событий, ставок и справочников.
+  function view(market) {
+    if (!views.has(market)) views.set(market, createViews(market ? marketData(market) : DATA, market));
+    return views.get(market);
+  }
+
+  async function handle(path) {
+    await load();
+    const url = new URL(path, 'https://local.invalid');
+    const params = url.searchParams;
+    let market = (params.get('market') || '').toUpperCase();
+    if (!market && url.pathname === '/api/meta') return view('').meta();
+    if (!market && params.get('campaigns')) {
+      const ids = new Set(params.get('campaigns').split(',').map(id => id.trim()));
+      const currencies = new Set(DATA.campaigns.filter(c => ids.has(c.campaign_id)).map(currencyOf));
+      if (currencies.size === 1) market = [...currencies][0];
+    }
+    market ||= 'USD';
+    if (!['USD','AUD'].includes(market)) throw new Error('Неизвестный рынок: ' + market);
+    if (url.pathname === '/api/kdp' && market !== 'USD') {
+      return DATA.kdp ? {available:true, foreign_market:market} : {available:false};
+    }
+    return view(market).query(url.pathname, params);
+  }
+
+  function showBusiness(el,start,end,market='USD') {
+    if (!DATA) {
+      el.innerHTML = '<div class="card"><div class="card-body"><div class="empty">Войдите в кабинет, чтобы увидеть доходность.</div></div></div>';
+      return;
+    }
+    view(market || 'USD').showBusiness(el,start,end);
+  }
+  // Оценка рекламных роялти есть только для US.
+  function royaltyFromProductRows(list) {
+    return view('USD').royaltyFromProductRows(list);
+  }
+  return { handle, load, showBusiness };
+})(function createViews(DATA, market) {
   const METRICS = ['impressions', 'clicks', 'spend', 'orders', 'sales', 'units'];
 
   /* --- Общие константы (те же значения, что у сервера в app/queries.py) --- */
@@ -331,27 +408,6 @@ window.LocalAPI = (() => {
   function pickedCampaigns(params) {
     const raw = params.get('campaigns');
     const base = raw ? new Set(raw.split(',').map((s) => s.trim()).filter(Boolean)) : null;
-    // Рынок берём из параметра; если его нет, выводим из выбранных кампаний:
-    // выбор AU-кампании обязан открыть её данные во всех разрезах, а не
-    // показывать пустоту из-за US-фильтра.
-    let market = (params.get('market') || '').toUpperCase();
-    if (!market) {
-      if (base && base.size) {
-        const currencies = new Set(DATA.campaigns
-          .filter((c) => base.has(c.campaign_id))
-          .map((c) => String(c.currency || 'USD').toUpperCase()));
-        market = currencies.size === 1 ? [...currencies][0] : 'USD';
-      } else {
-        market = 'USD';
-      }
-    }
-    // Рынок — отдельное измерение: у одного adsAccount несколько маркетплейсов
-    // (US в USD, AU в AUD), и их деньги нельзя складывать. Набор кампаний
-    // рынка работает как неявный фильтр для всех разрезов.
-    const marketSet = market === 'ALL' ? null
-      : new Set(DATA.campaigns
-        .filter((c) => (c.currency || 'USD').toUpperCase() === market)
-        .map((c) => c.campaign_id));
     const status = params.get('status');
     let allowed = null;
     if (status) {
@@ -359,7 +415,6 @@ window.LocalAPI = (() => {
       if (!allowed.size) return new Set(['__none__']);
     }
     let picked = base;
-    if (marketSet) picked = picked ? new Set([...picked].filter((id) => marketSet.has(id))) : marketSet;
     if (allowed) picked = picked ? new Set([...picked].filter((id) => allowed.has(id))) : allowed;
     if (picked && !picked.size) return new Set(['__none__']);
     return picked;
@@ -418,6 +473,7 @@ window.LocalAPI = (() => {
   // Row-level contract (also used by the journal): total excludes no rows or
   // units. The caller must additionally validate dates, coverage and scope.
   function royaltyFromProductRows(list) {
+    if (market !== 'USD') return null;
     const rates = datedRates();
     if (list.length && !rates.hasRoyalty) return null;  // no rate is known at all
     let units = 0, unknown = 0, value = 0;
@@ -549,10 +605,6 @@ window.LocalAPI = (() => {
 
   function kdpAnalytics(params) {
     if (!DATA.kdp || !Array.isArray(DATA.kdp.days)) return { available: false };
-    const market = (params.get('market') || '').toUpperCase();
-    // KDP ведётся только по Amazon.com (USD). Для другого рынка продаж в кабинете
-    // нет, и показывать US-роялти рядом с рекламой AU нельзя.
-    if (market && market !== 'USD') return { available: true, foreign_market: market };
     if (params.has('campaigns') || params.get('status')) return { available: true, filtered: true };
     const { start, end } = windowOf(params);
     const days = daysBetween(start, end);
@@ -803,7 +855,7 @@ window.LocalAPI = (() => {
     const grain = params.get('grain') || 'day';
     const rows = DATA.facts.campaign_day.filter((r) =>
       inWindow(r[0], start, end) && (!picked || picked.has(r[1])));
-    const have = distinctDays(DATA.facts.campaign_day.filter((r) => ((r[8] || 'USD')).toUpperCase() === 'USD'));
+    const have = distinctDays(DATA.facts.campaign_day);
     const coverage = {
       days: [...have].filter((d) => inWindow(d, start, end)).length,
       missing: missingRanges(start, end, have),
@@ -856,6 +908,7 @@ window.LocalAPI = (() => {
         const meta = settings.get(c.campaign_id) || c;
         return ratios({
           campaign_id: c.campaign_id,
+          currency: c.currency || market,
           name: meta.name || c.name || c.campaign_id,
           state: meta.state || c.state || '',
           budget: meta.budget ?? c.budget ?? null,
@@ -918,7 +971,8 @@ window.LocalAPI = (() => {
     const rows = DATA.campaigns
       .filter((c) => !picked || picked.has(c.campaign_id))
       .map((c) => {
-        const row = ratios({ ...c, ...sum(totals.get(c.campaign_id) || [], factCampaignRow),
+        const row = ratios({ ...c, idle: totals.has(c.campaign_id) ? 0 : 1,
+          ...sum(totals.get(c.campaign_id) || [], factCampaignRow),
           ...(royaltyFromProductRows(byProduct.get(c.campaign_id) || []) || {}) });
         return withoutRoyalty({ ...row, ...withAdProfit(row, kdpSettings(), [c.campaign_id, 'ALL']) }, c.currency);
       })
@@ -968,7 +1022,15 @@ window.LocalAPI = (() => {
     const prev = previousWindow(start, end);
     const before = factIndex(DATA.facts.target_day, prev.start, prev.end,
       (r) => r[1] + '|' + r[2] + '|' + r[3], picked);
-    const rows = DATA.targets
+    // У отчётов без снимка настроек есть ID, но нет справочника целей.
+    const targets = DATA.targets.slice();
+    const known = new Set(targets.map(t => [t.campaign_id,t.ad_group_id,t.target_id].join('|')));
+    for (const [key, list] of totals) {
+      if (known.has(key)) continue;
+      const [,campaign_id,ad_group_id,target_id] = list[0];
+      targets.push({campaign_id, ad_group_id, target_id, targeting:target_id, is_negative:0});
+    }
+    const rows = targets
       .filter((t) => (kind === 'all' ? true : kind === 'negative' ? t.is_negative : !t.is_negative))
       .filter((t) => !picked || picked.has(t.campaign_id))
       .filter((t) => !q || (t.targeting || '').toLowerCase().includes(q) || (t.match_type || '').toLowerCase().includes(q))
@@ -1102,7 +1164,14 @@ window.LocalAPI = (() => {
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(r);
     });
-    return (DATA.adgroups || [])
+    const groups = DATA.adgroups.slice();
+    const known = new Set(groups.map(g => [g.campaign_id,g.ad_group_id].join('|')));
+    for (const [key, list] of grouped) {
+      if (known.has(key)) continue;
+      const [,campaign_id,ad_group_id] = list[0];
+      groups.push({campaign_id, ad_group_id});
+    }
+    return groups
       .filter((g) => !picked || picked.has(g.campaign_id))
       .map((g) => {
         const list = grouped.get(String(g.campaign_id) + '|' + String(g.ad_group_id)) || [];
@@ -1322,7 +1391,7 @@ window.LocalAPI = (() => {
         || new Set(DATA.facts.campaign_day.map((r) => r[0])).size,
       changes_min: DATA.meta.changes_min || null,
       history_through: DATA.meta.history_through || null,
-      last_run: DATA.runs[0] || null,
+      last_run: DATA.runs?.[0] || null,
       counts: DATA.meta.counts,
       targets: DATA.meta.targets,
       negatives: DATA.meta.negatives,
@@ -1331,11 +1400,8 @@ window.LocalAPI = (() => {
     };
   }
 
-  async function handle(path) {
-    await load();
-    const url = new URL(path, 'https://local.invalid');
-    const params = url.searchParams;
-    switch (url.pathname) {
+  function query(path, params) {
+    switch (path) {
       case '/api/meta': return meta();
       case '/api/accounts': return { default: DATA.meta.account.id, accounts: [DATA.meta.account] };
       case '/api/overview': return overview(params);
@@ -1349,18 +1415,14 @@ window.LocalAPI = (() => {
       case '/api/products': return productsView(params);
       case '/api/changes': return changesView(params);
       case '/api/coverage': return { coverage: DATA.coverage, runs: DATA.runs };
-      default: throw new Error('Неизвестный запрос: ' + url.pathname);
+      default: throw new Error('Неизвестный запрос: ' + path);
     }
   }
 
-  function showBusiness(el,start,end,market) {
-    if (!DATA) {
-      el.innerHTML = '<div class="card"><div class="card-body"><div class="empty">Войдите в кабинет, чтобы увидеть доходность.</div></div></div>';
-      return;
-    }
-    const source={data:DATA,rate:datedRates().at,market:market||'USD'};
+  function showBusiness(el,start,end) {
+    const source={data:DATA,rate:datedRates().at,market};
     const redraw=()=>window.Business.render(el,source,start,end,redraw);
     redraw();
   }
-  return { handle, load, showBusiness };
-})();
+  return { query, meta, showBusiness, royaltyFromProductRows };
+});

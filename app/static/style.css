@@ -785,3 +785,15 @@ tbody tr:last-child td { border-bottom: 0; }
 .market-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
 .market-head b { font-size: 15px; letter-spacing: .03em; }
 .market-kpis { margin-bottom: 10px; }
+/* В каждом разделе общие объёмы и переход к расчётам в валюте рынка. */
+.market-summary { padding: 14px; margin: 14px 0; }
+.market-activity, .market-links { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.market-activity { font-variant-numeric: tabular-nums; font-size: 14px; }
+.market-activity:not(:empty) { margin-bottom: 12px; }
+.market-links a { flex: 1 1 280px; min-width: 0; display: grid; gap: 5px; padding: 12px;
+  color: inherit; background: rgba(74,168,255,.07); border-radius: 9px; text-decoration: none; font-size: 13px; }
+.market-links b, .market-section h2 { color: #85c6ff; }
+.market-links a:hover, .market-links a:focus-visible { outline: 1px solid currentColor; }
+.market-section { scroll-margin-top: 85px; min-width: 0; margin-bottom: 24px; }
+.market-section h2 { font-size: 18px; margin: 18px 0 10px; }
+.market-section + .market-section h2, .market-links a + a b { color: #ffba62; }
