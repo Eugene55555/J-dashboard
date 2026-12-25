@@ -71,6 +71,35 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
     if columns and "product_name" not in columns:
         conn.execute("ALTER TABLE dim_ad ADD COLUMN product_name TEXT")
         conn.commit()
+    # Валюта кампании: один adsAccount ведёт несколько маркетплейсов (US/AU),
+    # и кампании разных рынков обязаны различаться без разбора названий.
+    campaign_columns = {r["name"] for r in conn.execute("PRAGMA table_info(dim_campaign)")}
+    if campaign_columns and "currency" not in campaign_columns:
+        conn.execute("ALTER TABLE dim_campaign ADD COLUMN currency TEXT")
+        conn.commit()
+    # Покрытие считается по (дата, валюта): иначе день с рекламой US и AU
+    # даёт смешанный spend и сверка «отчёт → база» перестаёт сходиться.
+    coverage_columns = {r["name"] for r in conn.execute("PRAGMA table_info(coverage)")}
+    if coverage_columns and "currency" not in coverage_columns:
+        conn.executescript(
+            """
+            ALTER TABLE coverage RENAME TO coverage_legacy;
+            CREATE TABLE coverage (
+                dataset  TEXT NOT NULL,
+                date     TEXT NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'USD',
+                rows     INTEGER,
+                spend    REAL,
+                status   TEXT,
+                run_id   TEXT,
+                PRIMARY KEY (dataset, date, currency)
+            );
+            INSERT INTO coverage (dataset, date, currency, rows, spend, status, run_id)
+                SELECT dataset, date, 'USD', rows, spend, status, run_id FROM coverage_legacy;
+            DROP TABLE coverage_legacy;
+            """
+        )
+        conn.commit()
 
 
 def _num(value: Any) -> float:
@@ -165,7 +194,48 @@ def load_activity(
     conn.commit()
     if kind == "product_day":
         _sync_product_names(conn, grouped.values())
+        _sync_campaign_identities(conn, grouped.values())
     return len(grouped)
+
+
+def _sync_campaign_identities(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> int:
+    """Имя и валюта кампании из отчёта — в dim_campaign.
+
+    Настройки AU-профиля через `/sp/*/list` недоступны (alt-scope), поэтому
+    кампании второго рынка иначе жили бы в фактах без имени и в интерфейсе
+    подписывались бы числовым ID. Существующее имя и валюту не затираем.
+    """
+    saved = 0
+    for row in rows:
+        campaign_id = (row.get("campaign_id") or "").strip()
+        name = (row.get("campaign_name") or "").strip()
+        currency = (row.get("currency") or "").strip().upper()
+        if not campaign_id:
+            continue
+        known = conn.execute(
+            "SELECT name, currency FROM dim_campaign WHERE campaign_id=?", (campaign_id,)
+        ).fetchone()
+        if known is None:
+            conn.execute(
+                """INSERT INTO dim_campaign (campaign_id, name, currency, first_seen, last_seen)
+                   VALUES (?,?,?,?,?)""",
+                (campaign_id, name or None, currency or None, row.get("loaded_at"), row.get("loaded_at")),
+            )
+            saved += 1
+            continue
+        updates, values = [], []
+        if name and not (known["name"] or "").strip():
+            updates.append("name=?"); values.append(name)
+        if currency and not (known["currency"] or "").strip():
+            updates.append("currency=?"); values.append(currency)
+        if updates:
+            conn.execute(
+                f"UPDATE dim_campaign SET {', '.join(updates)} WHERE campaign_id=?",
+                (*values, campaign_id),
+            )
+            saved += 1
+    conn.commit()
+    return saved
 
 
 def _sync_product_names(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> int:
@@ -736,13 +806,18 @@ def import_changes(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> 
 
 def refresh_coverage(conn: sqlite3.Connection, run_id: str) -> None:
     for dataset, table in FACT_TABLES.items():
-        if "spend" not in _columns(conn, table):
+        columns = _columns(conn, table)
+        if "spend" not in columns:
             continue
+        # Покрытие — отдельное на каждую валюту: день с рекламой US и AU
+        # не должен давать смешанный spend и ломать сверку отчёта с базой.
+        currency = ("COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD')"
+                    if "currency" in columns else "'USD'")
         conn.execute("DELETE FROM coverage WHERE dataset=?", (dataset,))
         conn.execute(
-            f"""INSERT INTO coverage (dataset, date, rows, spend, status, run_id)
-                SELECT ?, date, COUNT(*), ROUND(SUM(spend), 2), 'OK', ?
-                FROM {table} GROUP BY date""",
+            f"""INSERT INTO coverage (dataset, date, currency, rows, spend, status, run_id)
+                SELECT ?, date, {currency}, COUNT(*), ROUND(SUM(spend), 2), 'OK', ?
+                FROM {table} GROUP BY date, {currency}""",
             (dataset, run_id),
         )
     conn.commit()

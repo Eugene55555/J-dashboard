@@ -331,12 +331,25 @@ window.LocalAPI = (() => {
   function pickedCampaigns(params) {
     const raw = params.get('campaigns');
     const base = raw ? new Set(raw.split(',').map((s) => s.trim()).filter(Boolean)) : null;
+    const market = (params.get('market') || 'USD').toUpperCase();
+    // Рынок — отдельное измерение: у одного adsAccount несколько маркетплейсов
+    // (US в USD, AU в AUD), и их деньги нельзя складывать. Набор кампаний
+    // рынка работает как неявный фильтр для всех разрезов.
+    const marketSet = market === 'ALL' ? null
+      : new Set(DATA.campaigns
+        .filter((c) => (c.currency || 'USD').toUpperCase() === market)
+        .map((c) => c.campaign_id));
     const status = params.get('status');
-    if (!status) return base;
-    const allowed = new Set(DATA.campaigns.filter((c) => c.state === status).map((c) => c.campaign_id));
-    if (!base) return allowed.size ? allowed : new Set(['__none__']);
-    const picked = new Set([...base].filter((id) => allowed.has(id)));
-    return picked.size ? picked : new Set(['__none__']);
+    let allowed = null;
+    if (status) {
+      allowed = new Set(DATA.campaigns.filter((c) => c.state === status).map((c) => c.campaign_id));
+      if (!allowed.size) return new Set(['__none__']);
+    }
+    let picked = base;
+    if (marketSet) picked = picked ? new Set([...picked].filter((id) => marketSet.has(id))) : marketSet;
+    if (allowed) picked = picked ? new Set([...picked].filter((id) => allowed.has(id))) : allowed;
+    if (picked && !picked.size) return new Set(['__none__']);
+    return picked;
   }
 
   function windowOf(params, fallbackDays = 7) {
@@ -528,7 +541,9 @@ window.LocalAPI = (() => {
     const completeMetric = (column) => rows.every((r) => typeof r[column] === 'number' && Number.isFinite(r[column]));
     // Coverage is generated from loaded rows, so OK is necessary but not independent
     // proof that Amazon delivered every row. Check internal consistency and label estimates.
-    const coverage = (Array.isArray(DATA.coverage) ? DATA.coverage : []).filter((c) => c.dataset === 'campaign_day' && inWindow(c.date, start, end));
+    const coverage = (Array.isArray(DATA.coverage) ? DATA.coverage : []).filter((c) =>
+      c.dataset === 'campaign_day' && inWindow(c.date, start, end) &&
+      (c.currency || 'USD').toUpperCase() === 'USD');
     const coverageOK = ads.covered === days && coverage.length === days && [...distinctDays(rows)].every((date) => {
       const records = coverage.filter((c) => c.date === date);
       const dayRows = rows.filter((r) => r[0] === date);
@@ -539,9 +554,20 @@ window.LocalAPI = (() => {
     });
     // The account setting alone is not proof: rows carry their own currency, and one
     // mismatched or empty currency set disables cross-source money math.
+    // Валюта проверяется по строкам выбранного окна, а не по всему кабинету:
+    // в кабинете могут лежать AU-строки в AUD, но US-деньги от этого не перестают
+    // быть долларами. Смешение валют внутри окна по-прежнему запрещает расчёт.
+    // Валюта проверяется по строкам окна, если сборка её несёт (9-е поле);
+    // старые снимки без поля проверяются по meta.fact_currencies.
+    const hasCurrencyField = rows.some((r) => r.length > 8);
+    const windowCurrencies = hasCurrencyField
+      ? [...new Set(rows.map((r) => String(r[8] || '').toUpperCase()))]
+      : [];
     const factCurrencies = Array.isArray(DATA.meta.fact_currencies) ? DATA.meta.fact_currencies : [];
     const currencyOK = DATA.kdp.currency === 'USD' && DATA.meta.account && DATA.meta.account.currency === 'USD' &&
-      factCurrencies.length === 1 && factCurrencies[0] === 'USD';
+      (hasCurrencyField
+        ? windowCurrencies.length === 1 && windowCurrencies[0] === 'USD'
+        : factCurrencies.length === 1 && factCurrencies[0] === 'USD');
     const bookCatalog = Array.isArray(DATA.kdp.catalog) ? DATA.kdp.catalog : [];
     const estimates = selected.map((row) => {
       if (!Number.isSafeInteger(row.total_units) || row.total_units < 0 ||
@@ -684,6 +710,7 @@ window.LocalAPI = (() => {
       settings.targets, ['ALL']);
     return {
       available: true, updated_at: DATA.kdp.updated_at, currency: DATA.kdp.currency,
+      last_day: DATA.kdp.days.length ? DATA.kdp.days[DATA.kdp.days.length - 1].date : null,
       settings, royalty_after_tax: royaltyAfterTaxTotal, profit: profitTotal, poas: poasTotal,
       profit_before_withholding: profitBeforeWithholding, margin_pct: marginPct,
       withholding_amount: withholdingAmount, cash_after_withholding: cashAfterWithholding,
@@ -704,13 +731,50 @@ window.LocalAPI = (() => {
     };
   }
 
+  // Рынки кабинета: один adsAccount ведёт US (USD) и AU (AUD). Суммы по валютам
+  // не складываются — каждый рынок показывается в своей валюте, и мятежные
+  // строки рынка не попадают в US-итоги (там фильтр по кампаниям рынка).
+  function marketSummary(start, end) {
+    const groups = new Map();
+    // Данные других рынков лежат отдельным массивом: в facts нет строк чужой
+    // валюты, поэтому US-итоги и проверки денег остаются строгими.
+    for (const r of (DATA.market_facts || [])) {
+      if (!inWindow(r[0], start, end)) continue;
+      const currency = String(r[8] || 'USD').toUpperCase();
+      if (!groups.has(currency)) {
+        groups.set(currency, {
+          currency, impressions: 0, clicks: 0, spend: 0, orders: 0, sales: 0, units: 0,
+          dates: new Set(), campaigns: new Map(),
+        });
+      }
+      const g = groups.get(currency);
+      g.impressions += r[2] || 0; g.clicks += r[3] || 0; g.spend += r[4] || 0;
+      g.orders += r[5] || 0; g.sales += r[6] || 0; g.units += r[7] || 0;
+      g.dates.add(r[0]);
+      const meta = campaignMap().get(r[1]) || {};
+      const c = g.campaigns.get(r[1]) || {
+        campaign_id: r[1], name: meta.name || r[1], state: meta.state || '',
+        impressions: 0, clicks: 0, spend: 0, orders: 0, sales: 0,
+      };
+      c.impressions += r[2] || 0; c.clicks += r[3] || 0; c.spend += r[4] || 0;
+      c.orders += r[5] || 0; c.sales += r[6] || 0;
+      g.campaigns.set(r[1], c);
+    }
+    return [...groups.values()].map((g) => ({
+      currency: g.currency, impressions: g.impressions, clicks: g.clicks,
+      spend: round2(g.spend), orders: g.orders, sales: round2(g.sales), units: g.units,
+      days: g.dates.size,
+      campaigns: [...g.campaigns.values()].sort((a, b) => b.spend - a.spend),
+    })).sort((a, b) => a.currency.localeCompare(b.currency));
+  }
+
   function overview(params) {
     const { start, end } = windowOf(params);
     const picked = pickedCampaigns(params);
     const grain = params.get('grain') || 'day';
     const rows = DATA.facts.campaign_day.filter((r) =>
       inWindow(r[0], start, end) && (!picked || picked.has(r[1])));
-    const have = distinctDays(DATA.facts.campaign_day);
+    const have = distinctDays(DATA.facts.campaign_day.filter((r) => ((r[8] || 'USD')).toUpperCase() === 'USD'));
     const coverage = {
       days: [...have].filter((d) => inWindow(d, start, end)).length,
       missing: missingRanges(start, end, have),
@@ -753,23 +817,31 @@ window.LocalAPI = (() => {
       if (!productByCampaign.has(r[1])) productByCampaign.set(r[1], []);
       productByCampaign.get(r[1]).push(r);
     });
-    const campaigns = [...byCampaign.entries()].map(([id, list]) => {
-      const meta = settings.get(id) || {};
-      return ratios({
-        campaign_id: id,
-        name: meta.name || id,
-        state: meta.state || '',
-        budget: meta.budget ?? null,
-        bid_strategy: meta.bid_strategy || '',
-        ...sum(list, factCampaignRow),
-        ...(royaltyFromProductRows(productByCampaign.get(id) || []) || {}),
-      });
-    }).map((c) => ({ ...c, ...withAdProfit(c, kdpSettings(), [c.campaign_id, 'ALL']) }))
+    // Список кампаний строится от справочника, а не от фактов: кампания без
+    // показов за период обязана остаться видимой (idle=1, метрики нулевые),
+    // иначе владелец читает её исчезновение как потерю данных.
+    const campaigns = DATA.campaigns
+      .filter((c) => !picked || picked.has(c.campaign_id))
+      .map((c) => {
+        const list = byCampaign.get(c.campaign_id) || [];
+        const meta = settings.get(c.campaign_id) || c;
+        return ratios({
+          campaign_id: c.campaign_id,
+          name: meta.name || c.name || c.campaign_id,
+          state: meta.state || c.state || '',
+          budget: meta.budget ?? c.budget ?? null,
+          bid_strategy: meta.bid_strategy || c.bid_strategy || '',
+          ...sum(list, factCampaignRow),
+          ...(royaltyFromProductRows(productByCampaign.get(c.campaign_id) || []) || {}),
+          idle: list.length ? 0 : 1,
+        });
+      }).map((c) => ({ ...c, ...withAdProfit(c, kdpSettings(), [c.campaign_id, 'ALL']) }))
       .sort((a, b) => b.spend - a.spend);
 
     return {
       period: { start, end, days: length, previous: { start: prevStart, end: prevEnd } },
       current, previous, series, campaigns,
+      markets: marketSummary(start, end),
       royalty_ads: royaltyWindow ? { sum: royaltyWindow.royalty, units: royaltyWindow.royalty_units,
         priced: royaltyWindow.royalty_units_priced, unknown: royaltyWindow.royalty_units_unknown } : null,
       royalty_ads_previous: royaltyPrev ? { sum: royaltyPrev.royalty, units: royaltyPrev.royalty_units,

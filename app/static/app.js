@@ -866,15 +866,60 @@ function targetEventCell(r) {
     <b>${when}</b> · ${esc(fieldLabel(r.last_field))}: ${values}</div>`;
 }
 
+function currencySign(code) {
+  const c = String(code || 'USD').toUpperCase();
+  return c === 'USD' ? '$' : c === 'AUD' ? 'A$' : c === 'CAD' ? 'C$' : c === 'GBP' ? '£' : c === 'EUR' ? '€' : c + ' ';
+}
+
+/* Другие рынки того же adsAccount (например AU в AUD). Суммировать их с US
+   нельзя: валюта разная, поэтому блок отдельный и каждая цифра в своей валюте. */
+function marketPanel(markets) {
+  const others = (markets || []).filter((m) => m.currency !== 'USD');
+  if (!others.length) return '';
+  return `<section class="card" aria-labelledby="markets-title">
+    <div class="card-head"><div><div class="card-title" id="markets-title">Другие рынки</div><div class="card-sub">реклама того же аккаунта · суммы не складываются с США</div></div></div>
+    <div class="card-body">${others.map((m) => {
+      const sign = currencySign(m.currency);
+      return `<div class="market-block">
+        <div class="market-head"><b>${esc(m.currency)}</b><span class="sub">${fmtInt(m.days)} дн. с данными · ${fmtInt(m.campaigns.length)} кампаний</span></div>
+        <div class="kdp-grid market-kpis">
+          <div class="kdp-metric"><div class="label">Расход</div><div class="kdp-value">${sign}${fmtMoney(m.spend)}</div></div>
+          <div class="kdp-metric"><div class="label">Показы</div><div class="kdp-value">${fmtInt(m.impressions)}</div></div>
+          <div class="kdp-metric"><div class="label">Клики</div><div class="kdp-value">${fmtInt(m.clicks)}</div></div>
+          <div class="kdp-metric"><div class="label">Заказы</div><div class="kdp-value">${fmtInt(m.orders)}</div></div>
+          <div class="kdp-metric"><div class="label">Продажи</div><div class="kdp-value">${sign}${fmtMoney(m.sales)}</div></div>
+        </div>
+        ${tableHtml('mk-' + esc(m.currency), [
+          { key: 'name', label: 'Кампания', left: true, render: (r) => campaignNameCell(r) },
+          { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
+          { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
+          { key: 'spend', label: 'Расход', render: (r) => sign + fmtMoney(r.spend) },
+          { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
+          { key: 'sales', label: 'Продажи', render: (r) => sign + fmtMoney(r.sales) },
+        ], m.campaigns, { defaultSort: 'spend' })}
+        <p class="kdp-note">Валюта рынка — ${esc(m.currency)}. KDP-продажи этого рынка в кабинет не подключены, поэтому роялти и прибыль по нему не считаются.</p>
+      </div>`;
+    }).join('')}</div>
+  </section>`;
+}
+
 function kdpPanel(data) {
   const heading = '<div class="card-head"><div><div class="card-title">Продажи KDP и реклама</div><div class="card-sub">Весь аккаунт · выбранный период</div></div></div>';
   if (!data || !data.available) return `<section class="card">${heading}<div class="card-body">Нет данных KDP за выбранный период или источник не подключён.</div></section>`;
   if (data.filtered) return `<section class="card">${heading}<div class="card-body">Показатели KDP скрыты: выберите все кампании и все статусы. Продажи KDP относятся ко всему аккаунту и не фильтруются по кампаниям.</div></section>`;
+  // KDP и Ads приходят с разной свежестью: если окно выходит за последний
+  // день KDP, часть дней не суммируется. Не сокращаем окно молча — говорим,
+  // какая дата последняя и за сколько дней реально посчитано.
+  const kdpLast = data.last_day || null;
+  const kdpIncomplete = !!(data.total_royalty && data.total_royalty.days && data.total_royalty.covered < data.total_royalty.days);
+  const scope = kdpIncomplete && kdpLast
+    ? `<p class="kdp-note"><b>Данные KDP заканчиваются ${esc(fmtDate(kdpLast))}.</b> За более поздние дни источник ещё не загружен, поэтому показатели посчитаны за ${fmtInt(data.total_royalty.covered)} из ${fmtInt(data.total_royalty.days)} дн. и подписаны как неполные. Выберите период до этой даты для полного покрытия.</p>`
+    : '';
   const value = (item, money) => item.sum == null ? '—' : (money ? esc(data.currency || '') + ' ' + fmtMoney(item.sum) : fmtInt(item.sum));
   const metric = (label, item, money = false) => `<div class="kdp-metric"><div class="label">${label}</div><div class="kdp-value">${value(item, money)}</div><div class="sub">${item.covered === item.days ? 'Полное покрытие' : 'Неполное покрытие'}: ${fmtInt(item.covered)} из ${fmtInt(item.days)} дн.${item.covered && item.covered < item.days ? ' · частичная сумма' : ''}</div></div>`;
   const books = Array.isArray(data.books) && data.books.length ? `<details class="kdp-books"><summary>Книги, цены и роялти за единицу · ${fmtInt(data.books.length)}</summary><p class="kdp-note">Цена и роялти за единицу — текущие справочные значения, не исторические цены или подтверждённый доход за период. Количество по книге суммируется только по заполненной разбивке; пусто не означает ноль.</p><div class="kdp-books-grid">${data.books.map((book) => `<article class="kdp-book"><b>${amazonUrl(book.asin) ? `<a href="${amazonUrl(book.asin)}" target="_blank" rel="noopener">${esc(book.title || 'Без названия')}</a>` : esc(book.title || 'Без названия')}</b><div class="sub">${esc(book.author || '')} · ${esc(book.format || 'формат не указан')} · ${esc(book.asin || '')}</div><div>Продано по разбивке: <b>${fmtInt(book.units.sum)}</b> <span class="sub">(${fmtInt(book.units.covered)} из ${fmtInt(book.units.days)} дн.)</span></div><div>Цена справочная: <b>${book.current_price == null ? '—' : '$ ' + fmtMoney(book.current_price)}</b> <span class="sub">${book.price_observed_at ? 'проверка: ' + esc(String(book.price_observed_at).slice(0, 10)) : 'дата проверки не указана'}</span></div><div>Роялти за 1 шт.: <b>${book.royalty_per_unit == null ? '—' : '$ ' + fmtMoney(book.royalty_per_unit)}</b></div>${book.profit_before_withholding == null ? '' : `<div>Прибыль после рекламы: <b>$${fmtMoney(book.profit_before_withholding)}</b> <span class="sub">${statusChip(book.target_status)}</span></div>`}</article>`).join('')}</div></details>` : '';
   const estimate = data.money_basis === 'estimate_current_prices';
-  return `<section class="card kdp-panel">${heading}<div class="card-body">
+  return `<section class="card kdp-panel">${heading}<div class="card-body">${scope}
     <div class="kdp-grid">
       ${metric('Всего продано, шт.', data.total_units)}
       ${metric(estimate ? 'Выручка · расчёт по ценам' : 'Общая выручка', data.total_revenue, true)}
@@ -1021,6 +1066,7 @@ views.overview = async () => {
     </div>
     ${royaltyCards ? `<section aria-labelledby="royalty-title" class="overview-royalties"><h2 class="section-heading" id="royalty-title">Роялти и прибыль</h2><div class="kpis royalties-kpis">${royaltyCards}</div></section>` : ''}
     ${kdp && kdp.available ? kdpPanel(kdp) : ''}
+    ${marketPanel(data.markets)}
     <div class="card">
       <div class="card-head"><div><div class="card-title">Кампании</div><div class="card-sub">сортировка по расходу</div></div></div>
       ${tableHtml('ov-campaigns', [
@@ -1657,7 +1703,7 @@ async function loadMeta() {
   // В сохранённом фильтре мог остаться id чужого или удалённого аккаунта:
   // такой фильтр не совпадает ни с одной кампанией и превращает кабинет в нули.
   // Оставляем только кампании текущего аккаунта.
-  const known = new Set(state.meta.campaigns.map((c) => c.campaign_id));
+  const known = new Set(usCampaigns().map((c) => c.campaign_id));
   const kept = [...state.selected].filter((id) => known.has(id));
   if (kept.length !== state.selected.size) {
     state.selected = new Set(kept);
@@ -1678,7 +1724,8 @@ async function loadMeta() {
     await loadMeta();
     render();
   };
-  $('#acct-meta').textContent = `${state.meta.campaigns.length} кампаний · данные по ${acct.data_through || '—'}`;
+  const extraMarkets = state.meta.campaigns.length - usCampaigns().length;
+  $('#acct-meta').textContent = `${usCampaigns().length} кампаний${extraMarkets ? ` + ${extraMarkets} на других рынках` : ''} · данные по ${acct.data_through || '—'}`;
   $('#nav-changes').textContent = state.meta.counts.changes || '';
   if (state.meta.date_max) {
     // «Сегодня» для периодов — последний день с данными: отчёт за текущий день
@@ -1693,10 +1740,16 @@ async function loadMeta() {
 // Только применённый фильтр живёт в state и попадает в запросы и настройки.
 let pickerDraft = null;
 
+/* Кампании основного рынка (USD): кампании AU живут в блоке «Другие рынки»
+   и не должны попадать в фильтр — их id ничего не отфильтруют в US-разрезах. */
+function usCampaigns() {
+  return state.meta.campaigns.filter((c) => String(c.currency || 'USD').toUpperCase() === 'USD');
+}
+
 function buildPicker() {
   if (pickerDraft) closePicker(false);
   const list = $('#picker-list');
-  const camps = state.meta.campaigns;
+  const camps = usCampaigns();
   list.innerHTML = camps.map((c) => {
     const name = c.name || c.campaign_id;
     return `
@@ -1711,7 +1764,7 @@ function buildPicker() {
 }
 
 function pickerCaption({all, selected}, inPanel = false) {
-  const camps = state.meta.campaigns;
+  const camps = usCampaigns();
   const total = fmtInt(camps.length);
   if (all) return inPanel ? `Все кампании (${total})` : 'Все кампании';
   const names = [...selected].slice(0, 2).map(id =>

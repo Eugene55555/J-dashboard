@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS dim_campaign (
     created_at      TEXT,
     updated_at      TEXT,
     first_seen      TEXT,
-    last_seen       TEXT
+    last_seen       TEXT,
+    currency        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS dim_adgroup (
@@ -153,11 +154,12 @@ CREATE TABLE IF NOT EXISTS sync_runs (
 CREATE TABLE IF NOT EXISTS coverage (
     dataset     TEXT NOT NULL,
     date        TEXT NOT NULL,
+    currency    TEXT NOT NULL DEFAULT 'USD',
     rows        INTEGER,
     spend       REAL,
     status      TEXT,
     run_id      TEXT,
-    PRIMARY KEY (dataset, date)
+    PRIMARY KEY (dataset, date, currency)
 );
 
 CREATE INDEX IF NOT EXISTS idx_fc_date ON fact_campaign_day(date);

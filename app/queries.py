@@ -230,15 +230,21 @@ def overview(conn: sqlite3.Connection, start: str, end: str,
     ).fetchall()
     series = [with_ratios(dict(r), money_ok=money_ok) for r in series_rows]
 
+    where, params = _camp_filter(campaigns)
+    # Список строится от справочника: кампания без показов за период остаётся
+    # видимой с нулевыми метриками, иначе её исчезновение читается как потеря данных.
     top = conn.execute(
-        f"""SELECT f.campaign_id,
-                   COALESCE(c.name, MAX(f.campaign_name)) name,
-                   c.state, c.budget, c.bid_strategy,
-                   SUM(f.impressions) impressions, SUM(f.clicks) clicks, SUM(f.spend) spend,
-                   SUM(f.orders) orders, SUM(f.sales) sales, SUM(f.units) units
-            FROM fact_campaign_day f LEFT JOIN dim_campaign c ON c.campaign_id=f.campaign_id
-            WHERE f.date BETWEEN ? AND ? {where.replace('campaign_id','f.campaign_id')}
-            GROUP BY f.campaign_id ORDER BY spend DESC""",
+        f"""SELECT c.campaign_id, c.name, c.state, c.budget, c.bid_strategy,
+                   COALESCE(f.impressions,0) impressions, COALESCE(f.clicks,0) clicks,
+                   COALESCE(f.spend,0) spend, COALESCE(f.orders,0) orders,
+                   COALESCE(f.sales,0) sales, COALESCE(f.units,0) units
+            FROM dim_campaign c
+            LEFT JOIN (SELECT campaign_id, SUM(impressions) impressions, SUM(clicks) clicks,
+                              SUM(spend) spend, SUM(orders) orders, SUM(sales) sales, SUM(units) units
+                       FROM fact_campaign_day WHERE date BETWEEN ? AND ? GROUP BY campaign_id) f
+                   ON f.campaign_id = c.campaign_id
+            WHERE 1=1 {where.replace('campaign_id','c.campaign_id')}
+            ORDER BY spend DESC""",
         [start, end, *params],
     ).fetchall()
     top_rows = [with_ratios(dict(r), money_ok=money_ok) for r in top]
@@ -690,7 +696,9 @@ def changes(conn: sqlite3.Connection, start: str | None = None, end: str | None 
 
 def meta(conn: sqlite3.Connection) -> dict[str, Any]:
     campaigns_list = conn.execute(
-        "SELECT campaign_id, name, state, budget FROM dim_campaign ORDER BY name"
+        "SELECT campaign_id, name, state, budget, "
+        "COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency "
+        "FROM dim_campaign ORDER BY name"
     ).fetchall()
     span = conn.execute("SELECT MIN(date), MAX(date) FROM fact_campaign_day").fetchone()
     coverage_days = conn.execute(
@@ -724,7 +732,8 @@ def meta(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def coverage(conn: sqlite3.Connection) -> dict[str, Any]:
     rows = conn.execute(
-        "SELECT dataset, date, rows, spend, status FROM coverage ORDER BY date DESC, dataset"
+        "SELECT dataset, date, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency, "
+        "rows, spend, status FROM coverage ORDER BY date DESC, dataset"
     ).fetchall()
     runs = conn.execute(
         "SELECT * FROM sync_runs ORDER BY started_at DESC LIMIT 20"

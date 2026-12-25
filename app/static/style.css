@@ -778,3 +778,10 @@ tbody tr:last-child td { border-bottom: 0; }
   text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; border-radius: 3px; }
 .drill:hover { color: #cfe3ff; text-decoration: underline; text-underline-offset: 2px; }
 .drill:focus-visible { outline: 2px solid #4aa8ff; outline-offset: 2px; color: #cfe3ff; }
+
+/* Другие рынки (AU и т.п.): отдельный блок, суммы в валюте рынка */
+.market-block { border-top: 1px solid var(--line-soft); padding-top: 12px; margin-top: 12px; }
+.market-block:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.market-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.market-head b { font-size: 15px; letter-spacing: .03em; }
+.market-kpis { margin-bottom: 10px; }
