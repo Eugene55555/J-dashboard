@@ -20,6 +20,9 @@ const state = {
   changeEntity: '',
   changesShown: 0,
   chartDataOpen: false,
+  // Рынок кабинета: US (USD) или AU (AUD). Один adsAccount ведёт несколько
+  // маркетплейсов, и все вкладки показывают один выбранный рынок.
+  market: 'USD',
 };
 
 // Кабинеты Жени и Димона живут на одном origin (eugene55555.github.io), а
@@ -49,6 +52,7 @@ function savePrefs() {
       changeSearch: state.changeSearch || '', changeGroup: state.changeGroup || '',
       changeEntity: state.changeEntity || '', chart: state.chart || 'money',
       chartDataOpen: !!state.chartDataOpen,
+      market: state.market || 'USD',
       sort: state.sort || {},
       filtersOpen: state.filtersOpen,
     }));
@@ -129,6 +133,7 @@ function query() {
   if (state.end) p.set('end', state.end);
   if (!state.all) p.set('campaigns', [...state.selected].join(',') || '__none__');
   if (state.status) p.set('status', state.status);
+  p.set('market', state.market || 'USD');
   return p;
 }
 
@@ -449,7 +454,7 @@ function chartTable(series, mode, grain) {
   const defs = {
     money: ['Расход, $', 'Продажи, $', (r) => fmtMoney(r.spend), (r) => fmtMoney(r.sales)],
     volume: ['Клики', 'Показы', (r) => fmtInt(r.clicks), (r) => fmtInt(r.impressions)],
-    efficiency: ['ACOS, %', 'CPC, $', (r) => fmtPct(r.acos, 1), (r) => '$' + fmtNum(r.cpc)],
+    efficiency: ['ACOS, %', 'CPC, $', (r) => fmtPct(r.acos, 1), (r) => moneySign() + fmtNum(r.cpc)],
   };
   const [first, second, cellA, cellB] = defs[mode] || defs.money;
   const label = (bucket) => bucket.length === 7
@@ -480,7 +485,7 @@ function comboChart(canvas, series, mode) {
     ],
     efficiency: [
       { key: 'acos', color: '#ff9900', type: 'line', label: 'ACOS, %', fmt: (v) => fmtPct(v, 1) },
-      { key: 'cpc', color: '#4aa8ff', type: 'line', label: 'CPC', fmt: (v) => '$' + fmtNum(v, 2) },
+      { key: 'cpc', color: '#4aa8ff', type: 'line', label: 'CPC', fmt: (v) => moneySign() + fmtNum(v, 2) },
     ],
   };
   const items = defs[mode] || defs.money;
@@ -498,11 +503,11 @@ function comboChart(canvas, series, mode) {
     const top = maxBy[items[0].key] || 0;
     const val = top - (top / 4) * i;
     ctx.textAlign = 'right';
-    ctx.fillText(mode === 'efficiency' ? fmtPct(val, 1) : (mode === 'money' ? '$' + (top < 5 ? fmtMoney(val) : fmtMoney0(val)) : fmtInt(val)), padL - 6, y + 3.5);
+    ctx.fillText(mode === 'efficiency' ? fmtPct(val, 1) : (mode === 'money' ? moneySign() + (top < 5 ? fmtMoney(val) : fmtMoney0(val)) : fmtInt(val)), padL - 6, y + 3.5);
     if (mode !== 'money') {
       const right = axes.right * (1 - i / 4);
       ctx.textAlign = 'left';
-      ctx.fillText(mode === 'volume' ? fmtInt(right) : '$' + fmtMoney(right), w - padR + 6, y + 3.5);
+      ctx.fillText(mode === 'volume' ? fmtInt(right) : moneySign() + fmtMoney(right), w - padR + 6, y + 3.5);
     }
   }
 
@@ -703,7 +708,7 @@ function effectHtml(effect) {
   const { before, after } = effect;
   const sideEmpty = (s) => !s.spend && !s.sales && !s.royalty;
   if (sideEmpty(before) && sideEmpty(after)) return '';
-  const money = (v) => (v == null ? '—' : '$' + fmtMoney(v));
+  const money = (v) => (v == null ? '—' : moneySign() + fmtMoney(v));
   const arrow = (a, b, betterUp) => {
     if (a == null || b == null) return '<span class="val">—</span>';
     const up = b > a;
@@ -779,7 +784,7 @@ function drillToTarget(targeting) {
 function budgetCell(r) {
   if (r.budget == null) return '—';
   const suffix = r.budget_type === 'DAILY' ? '/день' : (r.budget_type === 'LIFETIME' ? ' всего' : '');
-  return '$' + (Number.isInteger(r.budget) ? fmtMoney0(r.budget) : fmtMoney(r.budget)) + suffix;
+  return moneySign() + (Number.isInteger(r.budget) ? fmtMoney0(r.budget) : fmtMoney(r.budget)) + suffix;
 }
 
 function barCell(value, max, text) {
@@ -803,7 +808,7 @@ function prevWindowPill() {
   return `<span class="pill" title="Дельты в таблице — к этому периоду">Δ к ${label(prev.start)}–${label(prev.end)}</span>`;
 }
 
-const moneyDelta = (v) => (v == null ? '—' : '$' + fmtMoney(v));
+const moneyDelta = (v) => (v == null ? '—' : moneySign() + fmtMoney(v));
 const ordersDelta = (v) => fmtInt(v);
 
 // Под значением — изменение к прошлому периоду. Процент не показываем, когда
@@ -866,6 +871,9 @@ function targetEventCell(r) {
     <b>${when}</b> · ${esc(fieldLabel(r.last_field))}: ${values}</div>`;
 }
 
+function activeCurrency() { return String(state.market || 'USD').toUpperCase(); }
+function moneySign() { return currencySign(activeCurrency()); }
+
 function currencySign(code) {
   const c = String(code || 'USD').toUpperCase();
   return c === 'USD' ? '$' : c === 'AUD' ? 'A$' : c === 'CAD' ? 'C$' : c === 'GBP' ? '£' : c === 'EUR' ? '€' : c + ' ';
@@ -906,6 +914,7 @@ function marketPanel(markets) {
 function kdpPanel(data) {
   const heading = '<div class="card-head"><div><div class="card-title">Продажи KDP и реклама</div><div class="card-sub">Весь аккаунт · выбранный период</div></div></div>';
   if (!data || !data.available) return `<section class="card">${heading}<div class="card-body">Нет данных KDP за выбранный период или источник не подключён.</div></section>`;
+  if (data.foreign_market) return `<section class="card">${heading}<div class="card-body">Продажи KDP этого рынка (${esc(data.foreign_market)}) в кабинет не подключены: KDP ведётся по Amazon.com и USD. Рекламные показатели рынка — во вкладках кампаний, ключей, терминов и размещений.</div></section>`;
   if (data.filtered) return `<section class="card">${heading}<div class="card-body">Показатели KDP скрыты: выберите все кампании и все статусы. Продажи KDP относятся ко всему аккаунту и не фильтруются по кампаниям.</div></section>`;
   // KDP и Ads приходят с разной свежестью: если окно выходит за последний
   // день KDP, часть дней не суммируется. Не сокращаем окно молча — говорим,
@@ -962,9 +971,9 @@ views.overview = async () => {
   const s = data.series;
 
   const cards = [
-    kpiCard({ label: 'Расход', value: '$' + fmtMoney(cur.spend), metric: 'spend',
-      deltaHtml: delta(cur.spend, prev.spend, { inverse: true }), sub: `CPC $${fmtNum(cur.cpc)}` }),
-    kpiCard({ label: 'Продажи по рекламе', value: '$' + fmtMoney(cur.sales), metric: 'sales',
+    kpiCard({ label: 'Расход', value: moneySign() + fmtMoney(cur.spend), metric: 'spend',
+      deltaHtml: delta(cur.spend, prev.spend, { inverse: true }), sub: `CPC ${moneySign()}${fmtNum(cur.cpc)}` }),
+    kpiCard({ label: 'Продажи по рекламе', value: moneySign() + fmtMoney(cur.sales), metric: 'sales',
       deltaHtml: delta(cur.sales, prev.sales), sub: `${fmtInt(cur.units)} шт.` }),
     kpiCard({ label: 'ACOS', value: fmtPct(cur.acos, 1), metric: 'acos',
       deltaHtml: delta(cur.acos, prev.acos, { inverse: true, pp: true }), sub: `ROAS ${fmtRoas(cur.roas)}` }),
@@ -973,7 +982,7 @@ views.overview = async () => {
     kpiCard({ label: 'Клики', value: fmtInt(cur.clicks), metric: 'clicks',
       deltaHtml: delta(cur.clicks, prev.clicks), sub: `CTR ${fmtPct(cur.ctr)}` }),
     kpiCard({ label: 'Показы', value: fmtInt(cur.impressions), metric: 'impressions',
-      deltaHtml: delta(cur.impressions, prev.impressions), sub: `CPM $${fmtNum(cur.impressions ? cur.spend / cur.impressions * 1000 : null)}` }),
+      deltaHtml: delta(cur.impressions, prev.impressions), sub: `CPM ${moneySign()}${fmtNum(cur.impressions ? cur.spend / cur.impressions * 1000 : null)}` }),
   ];
 
   // Роялти: для всего аккаунта — все роялти KDP (реклама + органика),
@@ -987,7 +996,7 @@ views.overview = async () => {
     const organic = totals.organic_royalty;
     royaltyCards = `
     <div class="kpi"><div class="label">Роялти всего · KDP (оценка по заказам)</div><div class="value">$${fmtMoney(all)}</div>
-      <div class="delta"></div><div class="sub">весь аккаунт · реклама ${adsR == null ? '—' : '$' + fmtMoney(adsR)}${organic == null ? '' : ' · органика $' + fmtMoney(organic)}</div></div>
+      <div class="delta"></div><div class="sub">весь аккаунт · реклама ${adsR == null ? '—' : moneySign() + fmtMoney(adsR)}${organic == null ? '' : ' · органика ' + moneySign() + fmtMoney(organic)}</div></div>
     <div class="kpi"><div class="label">ACOS роялти · всего</div><div class="value">${fmtPct(totals.acos_royalty, 1)}</div>
       <div class="delta"></div><div class="sub">Расход аккаунта / все роялти</div></div>
     <div class="kpi"><div class="label">ROAS роялти · всего</div><div class="value">${fmtRoas(totals.roas_royalty)}</div>
@@ -1066,7 +1075,7 @@ views.overview = async () => {
     </div>
     ${royaltyCards ? `<section aria-labelledby="royalty-title" class="overview-royalties"><h2 class="section-heading" id="royalty-title">Роялти и прибыль</h2><div class="kpis royalties-kpis">${royaltyCards}</div></section>` : ''}
     ${kdp && kdp.available ? kdpPanel(kdp) : ''}
-    ${marketPanel(data.markets)}
+    ${state.market === 'USD' ? marketPanel(data.markets) : ''}
     <div class="card">
       <div class="card-head"><div><div class="card-title">Кампании</div><div class="card-sub">сортировка по расходу</div></div></div>
       ${tableHtml('ov-campaigns', [
@@ -1075,9 +1084,9 @@ views.overview = async () => {
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
-        { key: 'spend', label: 'Расход', render: (r) => '$' + fmtMoney(r.spend) },
+        { key: 'spend', label: 'Расход', render: (r) => moneySign() + fmtMoney(r.spend) },
         { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
-        { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
+        { key: 'sales', label: 'Продажи', render: (r) => moneySign() + fmtMoney(r.sales) },
         { key: 'acos', label: 'ACOS', render: acosCell },
         { key: 'roas', label: 'ROAS', render: (r) => fmtRoas(r.roas) },
       ], data.campaigns, { defaultSort: 'spend' })}
@@ -1096,7 +1105,9 @@ views.campaigns = async () => {
     impressions: a.impressions + (r.impressions || 0),
   }), { spend: 0, sales: 0, clicks: 0, orders: 0, impressions: 0 });
 
-  const withRoyalty = rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
+  // Роялти и прибыль считаются только по US-справочнику KDP (USD); на другом
+  // рынке столбцов роялти нет, даже если ключ в строке присутствует.
+  const withRoyalty = activeCurrency() === 'USD' && rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
   const totalRoyalty = rows.reduce((a, r) => a + (r.royalty || 0), 0);
   const cols = [
         { key: 'name', label: 'Кампания', left: true, render: (r) => campaignNameCell(r) },
@@ -1106,18 +1117,18 @@ views.campaigns = async () => {
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
-        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
-        { key: 'cpc', label: 'CPC', render: (r) => '$' + fmtNum(r.cpc) },
+        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, moneySign() + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
+        { key: 'cpc', label: 'CPC', render: (r) => moneySign() + fmtNum(r.cpc) },
         { key: 'orders', label: 'Заказы', render: (r) => deltaUnder(fmtInt(r.orders), r, 'orders', 'good-up') },
-        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder('$' + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
+        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder(moneySign() + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
         { key: 'acos', label: 'ACOS', render: (r) => deltaUnder(acosCell(r), r, 'acos', 'bad-up', (v) => fmtPct(v, 1)) },
         { key: 'roas', label: 'ROAS', render: (r) => fmtRoas(r.roas) },
   ];
   if (withRoyalty) cols.push(
-        { key: 'royalty', label: 'Роялти рекл.', render: (r) => r.royalty == null ? '—' : '$' + fmtMoney(r.royalty) },
+        { key: 'royalty', label: 'Роялти рекл.', render: (r) => r.royalty == null ? '—' : moneySign() + fmtMoney(r.royalty) },
         { key: 'acos_royalty', label: 'ACOS роялти', render: (r) => fmtPct(r.royalty ? (r.spend || 0) / r.royalty * 100 : null, 1) },
         { key: 'roas_royalty', label: 'ROAS роялти', render: (r) => fmtRoas(r.royalty ? r.royalty / (r.spend || 0) : null) },
-        { key: 'profit', label: 'Прибыль', render: (r) => r.profit_before_withholding == null ? '—' : '$' + fmtMoney(r.profit_before_withholding) },
+        { key: 'profit', label: 'Прибыль', render: (r) => r.profit_before_withholding == null ? '—' : moneySign() + fmtMoney(r.profit_before_withholding) },
         { key: 'target_status', label: 'Цель', left: true, render: (r) => statusChip(r.target_status) },
   );
 
@@ -1126,8 +1137,8 @@ views.campaigns = async () => {
       <div class="table-tools">
         <input class="search" id="cmp-search" aria-label="Поиск кампаний" value="${esc(state.campaignSearch)}" placeholder="Поиск по названию или ID…">
         <span class="pill">${fmtInt(rows.length)} ${plural(rows.length, ['кампания','кампании','кампаний'])}</span>
-        <span class="pill">Расход $${fmtMoney(total.spend)}</span>
-        <span class="pill">Продажи $${fmtMoney(total.sales)}</span>
+        <span class="pill">Расход ${moneySign()}${fmtMoney(total.spend)}</span>
+        <span class="pill">Продажи ${moneySign()}${fmtMoney(total.sales)}</span>
         <span class="pill">ACOS ${fmtPct(total.sales ? total.spend / total.sales * 100 : null, 1)}</span>
         ${prevWindowPill()}
         ${withRoyalty ? `<span class="pill">Роялти рекл. $${fmtMoney(totalRoyalty)}</span>` : ''}
@@ -1171,7 +1182,7 @@ views.targets = async () => {
         { key: 'state', label: 'Статус', left: true, render: (r) => `<span class="dot ${esc(r.state)}" style="display:inline-block;margin-right:5px"></span>${esc(r.state)}` },
         { key: 'bid', label: 'Ставка', render: (r) => {
             if (r.is_negative) return '<span style="color:var(--dim)">—</span>';
-            if (r.bid !== null && r.bid !== undefined) return '$' + fmtNum(r.bid, 3);
+            if (r.bid !== null && r.bid !== undefined) return moneySign() + fmtNum(r.bid, 3);
             if (r.effective_bid !== null && r.effective_bid !== undefined) return `<span style="color:var(--dim)">гр. $${fmtNum(r.effective_bid, 3)}</span>`;
             return '<span style="color:var(--dim)">не задана</span>';
           } },
@@ -1179,9 +1190,9 @@ views.targets = async () => {
         { key: 'last_date', label: 'Последнее изменение', left: true, render: (r) => targetEventCell(r) },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
-        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
+        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, moneySign() + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
         { key: 'orders', label: 'Заказы', render: (r) => deltaUnder(fmtInt(r.orders), r, 'orders', 'good-up') },
-        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder('$' + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
+        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder(moneySign() + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
         { key: 'acos', label: 'ACOS', render: (r) => deltaUnder(acosCell(r), r, 'acos', 'bad-up', (v) => fmtPct(v, 1)) },
       ], rows, { defaultSort: 'spend' })}</div>
       <div class="card-body" style="padding-top:0"><div class="card-sub">
@@ -1217,9 +1228,9 @@ views.terms = async () => {
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
-        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
+        { key: 'spend', label: 'Расход', render: (r) => deltaUnder(barCell(r.spend, maxSpend, moneySign() + fmtMoney(r.spend)), r, 'spend', 'neutral', moneyDelta) },
         { key: 'orders', label: 'Заказы', render: (r) => deltaUnder(fmtInt(r.orders), r, 'orders', 'good-up') },
-        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder('$' + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
+        { key: 'sales', label: 'Продажи', render: (r) => deltaUnder(moneySign() + fmtMoney(r.sales), r, 'sales', 'good-up', moneyDelta) },
         { key: 'acos', label: 'ACOS', render: (r) => deltaUnder(acosCell(r), r, 'acos', 'bad-up', (v) => fmtPct(v, 1)) },
       ], rows, { defaultSort: 'spend' })}</div>
     </div>`;
@@ -1241,15 +1252,15 @@ views.adgroups = async () => {
         { key: 'name', label: 'Группа объявлений', left: true, render: (r) => `<div class="cell-name"><span class="dot ${esc(r.state || '')}"></span><div><div class="nm">${esc(r.name || r.ad_group_id)}</div><div class="mono">${esc(r.ad_group_id || '')}</div></div></div>` },
         { key: 'campaign_name', label: 'Кампания', left: true, render: (r) => campaignLink(r.campaign_id, r.campaign_name) },
         { key: 'state', label: 'Статус', left: true, render: (r) => `<span class="dot ${esc(r.state)}" style="display:inline-block;margin-right:5px"></span>${esc(r.state || '—')}${r.serving_status ? `<div class="mono">${esc(r.serving_status)}</div>` : ''}` },
-        { key: 'default_bid', label: 'Ставка группы', render: (r) => r.default_bid == null ? '—' : '$' + fmtNum(r.default_bid, 3) },
+        { key: 'default_bid', label: 'Ставка группы', render: (r) => r.default_bid == null ? '—' : moneySign() + fmtNum(r.default_bid, 3) },
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
-        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)) },
-        { key: 'cpc', label: 'CPC', render: (r) => r.cpc == null ? '—' : '$' + fmtNum(r.cpc, 2) },
+        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, moneySign() + fmtMoney(r.spend)) },
+        { key: 'cpc', label: 'CPC', render: (r) => r.cpc == null ? '—' : moneySign() + fmtNum(r.cpc, 2) },
         { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
         { key: 'cvr', label: 'CVR', render: (r) => fmtPct(r.cvr) },
-        { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
+        { key: 'sales', label: 'Продажи', render: (r) => moneySign() + fmtMoney(r.sales) },
         { key: 'acos', label: 'ACOS', render: acosCell },
         { key: 'roas', label: 'ROAS', render: (r) => fmtRoas(r.roas) },
       ], rows, { defaultSort: 'spend' })}
@@ -1296,10 +1307,10 @@ views.placements = async () => {
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
-        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)) },
-        { key: 'cpc', label: 'CPC', render: (r) => '$' + fmtNum(r.cpc) },
+        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, moneySign() + fmtMoney(r.spend)) },
+        { key: 'cpc', label: 'CPC', render: (r) => moneySign() + fmtNum(r.cpc) },
         { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
-        { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
+        { key: 'sales', label: 'Продажи', render: (r) => moneySign() + fmtMoney(r.sales) },
         { key: 'acos', label: 'ACOS', render: acosCell },
       ], rows, { defaultSort: 'spend' })}
     </div>`;
@@ -1309,7 +1320,9 @@ views.products = async () => {
   const gaps = await periodGaps();
   const rows = await api('/api/products?' + query());
   const maxSpend = Math.max(...rows.map((r) => r.spend || 0), 1);
-  const withRoyalty = rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
+  // Роялти и прибыль считаются только по US-справочнику KDP (USD); на другом
+  // рынке столбцов роялти нет, даже если ключ в строке присутствует.
+  const withRoyalty = activeCurrency() === 'USD' && rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'royalty');
   const cols = [
         { key: 'asin', label: 'ASIN', left: true, render: (r) => {
           // Название книги: KDP-каталог приоритетен, имя из отчёта Amazon — fallback.
@@ -1330,17 +1343,17 @@ views.products = async () => {
         { key: 'impressions', label: 'Показы', render: (r) => fmtInt(r.impressions) },
         { key: 'clicks', label: 'Клики', render: (r) => fmtInt(r.clicks) },
         { key: 'ctr', label: 'CTR', render: (r) => fmtPct(r.ctr) },
-        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, '$' + fmtMoney(r.spend)) },
+        { key: 'spend', label: 'Расход', render: (r) => barCell(r.spend, maxSpend, moneySign() + fmtMoney(r.spend)) },
         { key: 'orders', label: 'Заказы', render: (r) => fmtInt(r.orders) },
-        { key: 'sales', label: 'Продажи', render: (r) => '$' + fmtMoney(r.sales) },
+        { key: 'sales', label: 'Продажи', render: (r) => moneySign() + fmtMoney(r.sales) },
         { key: 'units', label: 'Шт.', render: (r) => fmtInt(r.units) },
         { key: 'acos', label: 'ACOS', render: acosCell },
   ];
   if (withRoyalty) cols.push(
-        { key: 'royalty', label: 'Роялти', render: (r) => r.royalty == null ? '—' : '$' + fmtMoney(r.royalty) },
+        { key: 'royalty', label: 'Роялти', render: (r) => r.royalty == null ? '—' : moneySign() + fmtMoney(r.royalty) },
         { key: 'acos_royalty', label: 'ACOS роялти', render: (r) => fmtPct(r.royalty ? (r.spend || 0) / r.royalty * 100 : null, 1) },
         { key: 'roas_royalty', label: 'ROAS роялти', render: (r) => fmtRoas(r.royalty ? r.royalty / (r.spend || 0) : null) },
-        { key: 'profit', label: 'Прибыль', render: (r) => r.profit_before_withholding == null ? '—' : '$' + fmtMoney(r.profit_before_withholding) },
+        { key: 'profit', label: 'Прибыль', render: (r) => r.profit_before_withholding == null ? '—' : moneySign() + fmtMoney(r.profit_before_withholding) },
         { key: 'target_status', label: 'Цель', left: true, render: (r) => statusChip(r.target_status) },
   );
   return `
@@ -1454,7 +1467,7 @@ views.kdp = async () => {
   const head = '<div class="card-head"><div><div class="card-title">KDP: продажи и роялти</div><div class="card-sub">Весь аккаунт · выбор кампаний не применяется</div></div></div>';
   if (!d.available) return `<section class="card">${head}<div class="card-body">К таблице продаж KDP этот кабинет не подключён.</div></section>`;
   const estimate = d.money_basis === 'estimate_current_prices';
-  const money = (v) => v == null ? '—' : '$' + fmtMoney(v);
+  const money = (v) => v == null ? '—' : moneySign() + fmtMoney(v);
   const metric = (label, item, unit) => item && item.sum != null
     ? `<div class="kdp-metric"><div class="label">${label}</div><div class="kdp-value">${unit ? unit + ' ' + fmtMoney(item.sum) : fmtInt(item.sum)}</div><div class="sub">${item.covered === item.days ? 'Полное покрытие' : 'Неполное покрытие'}: ${fmtInt(item.covered)} из ${fmtInt(item.days)} дн.</div></div>`
     : `<div class="kdp-metric"><div class="label">${label}</div><div class="kdp-value">—</div><div class="sub">Нет данных за период</div></div>`;
@@ -1463,7 +1476,7 @@ views.kdp = async () => {
       ${metric('Всего продано, шт.', d.total_units)}
       ${metric(estimate ? 'Выручка · расчёт по ценам' : 'Выручка', d.total_revenue, d.currency)}
       ${metric(estimate ? 'Роялти · расчёт по ставкам' : 'Роялти фактические', d.total_royalty, d.currency)}
-      <div class="kdp-metric"><div class="label">из них органика · оценка</div><div class="kdp-value">${d.organic_royalty == null ? '—' : '$' + fmtMoney(d.organic_royalty)}</div><div class="sub">все роялти − роялти рекламы</div></div>
+      <div class="kdp-metric"><div class="label">из них органика · оценка</div><div class="kdp-value">${d.organic_royalty == null ? '—' : moneySign() + fmtMoney(d.organic_royalty)}</div><div class="sub">все роялти − роялти рекламы</div></div>
       <div class="kdp-metric"><div class="label">ACOS роялти · всего</div><div class="kdp-value">${fmtPct(d.acos_royalty, 1)}</div><div class="sub">Реклама / все роялти</div></div>
       <div class="kdp-metric"><div class="label">ROAS роялти · всего</div><div class="kdp-value">${fmtRoas(d.roas_royalty)}</div><div class="sub">Все роялти / реклама</div></div>
       ${metric('Прочие продажи, шт.', d.other_units)}
@@ -1483,7 +1496,7 @@ views.kdp = async () => {
   const targetsText = st.targets.length
     ? `<ul class="kdp-rules">${st.targets.map((t) => `<li>${esc(({
       target_acos: 'ACOS рекламы ≤', target_roas_royalty: 'ROAS роялти ≥', min_profit: 'прибыль за период ≥',
-    })[t.metric] || t.metric)} ${t.metric === 'min_profit' ? '$' + fmtMoney(t.value) : t.metric === 'target_acos' ? fmtPct(t.value, 0) : fmtRoas(t.value)} · ${esc(scopeLabel(t.scope))}</li>`).join('')}</ul>`
+    })[t.metric] || t.metric)} ${t.metric === 'min_profit' ? moneySign() + fmtMoney(t.value) : t.metric === 'target_acos' ? fmtPct(t.value, 0) : fmtRoas(t.value)} · ${esc(scopeLabel(t.scope))}</li>`).join('')}</ul>`
     : '<div class="sub">цели не заданы — светофор покажет «цель не задана»</div>';
   const settingsCard = `<section class="card"><div class="card-head"><div><div class="card-title">Правила расчёта и цели</div><div class="card-sub">задаются на листе «Настройки и цели»</div></div></div>
     <div class="kdp-note">Удержание с роялти: <b>${st.withholding_pct == null ? 'не задано' : fmtNum(st.withholding_pct) + '%'}</b> — сценарий, а не налоговая консультация. Основная прибыль = все роялти − расход рекламы, до удержаний.</div>
@@ -1565,13 +1578,25 @@ views.data = async () => {
 };
 
 /* ---------- render ---------- */
+function marketTitle() {
+  const code = activeCurrency();
+  if (code === 'AUD') return 'Amazon.com.au · AUD';
+  if (code === 'USD') return 'Amazon.com · USD';
+  return code;
+}
+
 function subtitle() {
   const base = TITLES[state.view][1];
-  if (state.view === 'business' && state.meta?.businessEnd) return `${base} · общий период по ${fmtDate(state.meta.businessEnd)} · Ads по ${fmtDate(state.meta.date_max)}`;
+  if (state.view === 'business' && state.meta?.businessEnd) {
+    return `${base} · общий период по ${fmtDate(state.meta.businessEnd)} · Ads по ${fmtDate(state.meta.date_max)}`;
+  }
   const max = state.meta && state.meta.date_max;
   if (!max) return base;
   const tail = max === todayISO() ? `данные по ${fmtDate(max)}` : `<b style="color:#ffd48a">данные по ${fmtDate(max)}</b>`;
-  return `${base} · ${tail}`;
+  // Рынок подписываем только когда их несколько: в одновалютном кабинете
+  // лишняя подпись — шум.
+  const multi = !!(state.meta && Array.isArray(state.meta.markets) && state.meta.markets.length > 1);
+  return `${base} · ${multi ? marketTitle() + ' · ' : ''}${tail}`;
 }
 
 async function render(searchInput = null) {
@@ -1617,7 +1642,7 @@ function bindSearch(selector, field, extra = null) {
 }
 
 function afterRender() {
-  if (state.view === 'business') window.LocalAPI.showBusiness($('#business-root'),state.start,state.end);
+  if (state.view === 'business') window.LocalAPI.showBusiness($('#business-root'),state.start,state.end,state.market||'USD');
   if (state.view === 'overview') {
     const canvas = $('#main-chart');
     if (canvas && overviewSeries) {
@@ -1703,7 +1728,7 @@ async function loadMeta() {
   // В сохранённом фильтре мог остаться id чужого или удалённого аккаунта:
   // такой фильтр не совпадает ни с одной кампанией и превращает кабинет в нули.
   // Оставляем только кампании текущего аккаунта.
-  const known = new Set(usCampaigns().map((c) => c.campaign_id));
+  const known = new Set(allCampaigns().map((c) => c.campaign_id));
   const kept = [...state.selected].filter((id) => known.has(id));
   if (kept.length !== state.selected.size) {
     state.selected = new Set(kept);
@@ -1724,8 +1749,8 @@ async function loadMeta() {
     await loadMeta();
     render();
   };
-  const extraMarkets = state.meta.campaigns.length - usCampaigns().length;
-  $('#acct-meta').textContent = `${usCampaigns().length} кампаний${extraMarkets ? ` + ${extraMarkets} на других рынках` : ''} · данные по ${acct.data_through || '—'}`;
+  const extraMarkets = state.meta.campaigns.length - allCampaigns().length;
+  $('#acct-meta').textContent = `${allCampaigns().length} кампаний${extraMarkets ? ` + ${extraMarkets} на других рынках` : ''} · данные по ${acct.data_through || '—'}`;
   $('#nav-changes').textContent = state.meta.counts.changes || '';
   if (state.meta.date_max) {
     // «Сегодня» для периодов — последний день с данными: отчёт за текущий день
@@ -1740,23 +1765,28 @@ async function loadMeta() {
 // Только применённый фильтр живёт в state и попадает в запросы и настройки.
 let pickerDraft = null;
 
-/* Кампании основного рынка (USD): кампании AU живут в блоке «Другие рынки»
-   и не должны попадать в фильтр — их id ничего не отфильтруют в US-разрезах. */
-function usCampaigns() {
-  return state.meta.campaigns.filter((c) => String(c.currency || 'USD').toUpperCase() === 'USD');
+/* Все кампании кабинета, включая другие рынки: выбор AU-кампании обязан
+   открыть её данные во всех вкладках, а не прятать её из фильтра. */
+function allCampaigns() { return state.meta.campaigns; }
+
+function marketOfCampaigns(ids) {
+  const currencies = new Set(state.meta.campaigns
+    .filter((c) => ids.has(String(c.campaign_id)))
+    .map((c) => String(c.currency || 'USD').toUpperCase()));
+  return currencies.size === 1 ? [...currencies][0] : null;
 }
 
 function buildPicker() {
   if (pickerDraft) closePicker(false);
   const list = $('#picker-list');
-  const camps = usCampaigns();
+  const camps = allCampaigns();
   list.innerHTML = camps.map((c) => {
     const name = c.name || c.campaign_id;
     return `
     <div class="picker-item" data-search="${esc(`${name}\n${c.campaign_id}\n${c.state || ''}`.toLowerCase())}">
       <label class="picker-pick"><input type="checkbox" value="${esc(c.campaign_id)}">
       <span class="nm" title="${esc(name)}">${esc(name)}</span>
-      <span class="id">${esc(c.state || '')}</span></label>
+      <span class="id">${esc(c.state || '')}${String(c.currency || 'USD').toUpperCase() === 'USD' ? '' : ' · ' + esc(String(c.currency).toUpperCase())}</span></label>
       <button type="button" class="link-btn picker-only" value="${esc(c.campaign_id)}" aria-label="Только эта: ${esc(name)}">Только эта</button>
     </div>`;
   }).join('');
@@ -1764,7 +1794,7 @@ function buildPicker() {
 }
 
 function pickerCaption({all, selected}, inPanel = false) {
-  const camps = usCampaigns();
+  const camps = allCampaigns();
   const total = fmtInt(camps.length);
   if (all) return inPanel ? `Все кампании (${total})` : 'Все кампании';
   const names = [...selected].slice(0, 2).map(id =>
@@ -1805,6 +1835,9 @@ function closePicker(restoreFocus = true) {
 function commitPicker(all, selected) {
   state.all = all;
   state.selected = selected;
+  const picked = all ? null : marketOfCampaigns(selected);
+  if (picked) state.market = picked;
+  else if (all) state.market = 'USD';
   state.pages = {};
   $('#picker-label').textContent = pickerCaption(state);
   closePicker();
@@ -1945,6 +1978,7 @@ async function boot() {
   state.view = prefs.view && TITLES[prefs.view] ? prefs.view : 'overview';
   if (state.view === 'kdp' && !hasStaticKdp) state.view = 'overview';
   state.preset = prefs.preset || '7';
+  state.market = ['USD', 'AUD', 'CAD', 'GBP', 'EUR'].includes(prefs.market) ? prefs.market : 'USD';
   state.status = prefs.status || '';
   state.status && ($('#status-filter').value = state.status);
   state.all = prefs.all !== false;

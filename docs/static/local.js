@@ -331,7 +331,20 @@ window.LocalAPI = (() => {
   function pickedCampaigns(params) {
     const raw = params.get('campaigns');
     const base = raw ? new Set(raw.split(',').map((s) => s.trim()).filter(Boolean)) : null;
-    const market = (params.get('market') || 'USD').toUpperCase();
+    // Рынок берём из параметра; если его нет, выводим из выбранных кампаний:
+    // выбор AU-кампании обязан открыть её данные во всех разрезах, а не
+    // показывать пустоту из-за US-фильтра.
+    let market = (params.get('market') || '').toUpperCase();
+    if (!market) {
+      if (base && base.size) {
+        const currencies = new Set(DATA.campaigns
+          .filter((c) => base.has(c.campaign_id))
+          .map((c) => String(c.currency || 'USD').toUpperCase()));
+        market = currencies.size === 1 ? [...currencies][0] : 'USD';
+      } else {
+        market = 'USD';
+      }
+    }
     // Рынок — отдельное измерение: у одного adsAccount несколько маркетплейсов
     // (US в USD, AU в AUD), и их деньги нельзя складывать. Набор кампаний
     // рынка работает как неявный фильтр для всех разрезов.
@@ -522,8 +535,24 @@ window.LocalAPI = (() => {
       profit, poas, target_status: status };
   }
 
+  // KDP-справочник — по Amazon.com (USD). Для кампаний другого рынка роялти,
+  // прибыль и цели не считаются: подставлять US-ставки к AUD-расходу нельзя.
+  function withoutRoyalty(row, currency) {
+    if (String(currency || row.currency || 'USD').toUpperCase() === 'USD') return row;
+    return {
+      ...row,
+      royalty: null, royalty_units: null, royalty_units_priced: null, royalty_units_unknown: null,
+      royalty_after_tax: null, profit: null, profit_before_withholding: null,
+      withholding_amount: null, cash_after_withholding: null, poas: null, target_status: null,
+    };
+  }
+
   function kdpAnalytics(params) {
     if (!DATA.kdp || !Array.isArray(DATA.kdp.days)) return { available: false };
+    const market = (params.get('market') || '').toUpperCase();
+    // KDP ведётся только по Amazon.com (USD). Для другого рынка продаж в кабинете
+    // нет, и показывать US-роялти рядом с рекламой AU нельзя.
+    if (market && market !== 'USD') return { available: true, foreign_market: market };
     if (params.has('campaigns') || params.get('status')) return { available: true, filtered: true };
     const { start, end } = windowOf(params);
     const days = daysBetween(start, end);
@@ -835,7 +864,7 @@ window.LocalAPI = (() => {
           ...(royaltyFromProductRows(productByCampaign.get(c.campaign_id) || []) || {}),
           idle: list.length ? 0 : 1,
         });
-      }).map((c) => ({ ...c, ...withAdProfit(c, kdpSettings(), [c.campaign_id, 'ALL']) }))
+      }).map((c) => withoutRoyalty({ ...c, ...withAdProfit(c, kdpSettings(), [c.campaign_id, 'ALL']) }, c.currency))
       .sort((a, b) => b.spend - a.spend);
 
     return {
@@ -891,7 +920,7 @@ window.LocalAPI = (() => {
       .map((c) => {
         const row = ratios({ ...c, ...sum(totals.get(c.campaign_id) || [], factCampaignRow),
           ...(royaltyFromProductRows(byProduct.get(c.campaign_id) || []) || {}) });
-        return { ...row, ...withAdProfit(row, kdpSettings(), [c.campaign_id, 'ALL']) };
+        return withoutRoyalty({ ...row, ...withAdProfit(row, kdpSettings(), [c.campaign_id, 'ALL']) }, c.currency);
       })
       .sort((a, b) => (b.spend || 0) - (a.spend || 0));
     return attachPrev(rows, before, (row) => row.campaign_id, factCampaignRow);
@@ -1278,13 +1307,15 @@ window.LocalAPI = (() => {
   }
 
   function meta() {
-    const source=window.Business?.sourceFor(DATA);
     return {
       campaigns: DATA.campaigns.map((c) => ({
         campaign_id: c.campaign_id, name: c.name, state: c.state, budget: c.budget,
+        currency: c.currency || 'USD',
       })),
-      businessStart: source?.start && [source.start,DATA.meta.date_min].sort()[1],
-      businessEnd: source?.end && [source.end,DATA.meta.date_max].sort()[0],
+      // Список рынков нужен интерфейсу: подпись валюты и блок «Другие рынки».
+      markets: Array.isArray(DATA.meta.markets) ? DATA.meta.markets : [],
+      businessStart: DATA.orders && [DATA.orders.start,DATA.meta.date_min].sort()[1],
+      businessEnd: DATA.orders && [DATA.orders.end,DATA.meta.date_max].sort()[0],
       date_min: DATA.meta.date_min,
       date_max: DATA.meta.date_max,
       coverage_days: DATA.meta.coverage_days
@@ -1322,8 +1353,12 @@ window.LocalAPI = (() => {
     }
   }
 
-  function showBusiness(el,start,end) {
-    const source={data:DATA,rate:datedRates().at};
+  function showBusiness(el,start,end,market) {
+    if (!DATA) {
+      el.innerHTML = '<div class="card"><div class="card-body"><div class="empty">Войдите в кабинет, чтобы увидеть доходность.</div></div></div>';
+      return;
+    }
+    const source={data:DATA,rate:datedRates().at,market:market||'USD'};
     const redraw=()=>window.Business.render(el,source,start,end,redraw);
     redraw();
   }
